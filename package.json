@@ -7,7 +7,8 @@
     "start": "node start.js",
     "check-cookie": "node cookie-check.js",
     "watchdog": "node cookie-watchdog.js",
-    "notify-test": "node notify.js --test"
+    "notify-test": "node notify.js --test",
+    "test": "node --test"
   },
   "dependencies": {
     "ws": "^8.18.0",

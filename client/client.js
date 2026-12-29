@@ -29,6 +29,17 @@ const GIFT_PRICE_OVERRIDES = {
     "21121": 9999  // 续费至尊守护
 };
 
+// AI 礼物由“基础价格档位”+“每日变化的作品 ID”两类 6501 事件组成。
+// 只固定四个基础档位用于查价；300xxxxx 是作品事件，不能单独计价。
+const AI_PRICE_GIFT_PRICES = {
+    "30273": 52,
+    "30281": 131.4,
+    "30283": 520,
+    "30285": 1000
+};
+const AI_PRICE_GIFT_IDS = new Set(Object.keys(AI_PRICE_GIFT_PRICES));
+const AI_DYNAMIC_GIFT_ID_RE = /^300\d{5,}$/;
+
 const request = require('request-promise');
 const r = request.defaults({ json: true, gzip: true, timeout: 30 * 1000, headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 5.1.1; Nexus 6 Build/LYZ28E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/63.0.3239.84 Mobile Safari/537.36' } });
 
@@ -315,14 +326,36 @@ class client extends events{
     }
 
     _resolve_gift(msg) {
-        const gfid = msg.iItemType + '';
-        const gift = this._gift_info[gfid];
-        if (gift) return gift;
+        const gfid = String(msg.iItemType);
+        const messageName = typeof msg.sPropsName === 'string' ? msg.sPropsName.trim() : '';
+        const catalogGift = this._gift_info[gfid];
+
+        // AI 基础档位的价格不随每日变化的作品 ID 变化；优先使用广播包里的
+        // 作品名，目录只作为名称/图标回退。目录缺失时使用已验证的档位价。
+        if (AI_PRICE_GIFT_IDS.has(gfid)) {
+            const price = AI_PRICE_GIFT_PRICES[gfid];
+            if (Number.isFinite(price) && price > 0) {
+                return {
+                    name: messageName || (catalogGift && catalogGift.name) || ("AI礼物" + gfid),
+                    price: price,
+                    icon: (catalogGift && catalogGift.icon) || null
+                };
+            }
+        }
+
+        if (catalogGift) {
+            // 普通礼物保持目录名；AI 礼物已在上面优先使用广播中的作品名。
+            return {
+                name: catalogGift.name,
+                price: catalogGift.price,
+                icon: catalogGift.icon
+            };
+        }
 
         // 目录里没有、但有手工价格覆盖的礼物，使用消息自带的名称。
         if (GIFT_PRICE_OVERRIDES[gfid] != null) {
             return {
-                name: msg.sPropsName || ("礼物" + gfid),
+                name: messageName || ("礼物" + gfid),
                 price: GIFT_PRICE_OVERRIDES[gfid],
                 icon: null
             };
@@ -331,6 +364,17 @@ class client extends events{
     }
 
     _handle_gift_msg(msg) {
+        // 300xxxxx 是 AI 每日作品事件，不携带价格，不能单独生成感谢。
+        // 价格和数量只从 30273/30281/30283/30285 基础档位事件读取，
+        // 因而无论两类事件谁先到，都不会重复计费或触发两次感谢。
+        if (AI_DYNAMIC_GIFT_ID_RE.test(String(msg.iItemType))) {
+            if (process.env.HUYA_DEBUG) {
+                console.log('[debug] 忽略 AI 动态作品事件 gfid=' + msg.iItemType +
+                    ' name=' + (msg.sPropsName || '?'));
+            }
+            return;
+        }
+
         const gift = this._resolve_gift(msg);
         if (!gift) {
             // 只在首次礼物目录尚未加载时短暂缓存；目录已经加载后仍不认识的，
