@@ -9,6 +9,15 @@ const ping_interval = 30 * 1000;
 const heartbeat_interval = 60 * 1000;
 const fresh_gift_interval = 5 * 60 * 1000;
 
+// 单次 getPropsList 只能看到一部分礼物：MIRROR 列表少 AI 礼物，
+// HUYAAPP 列表少个别旧礼物，PC 列表又是另一组，合并后才是完整目录。
+const GIFT_LIST_TEMPLATES = [
+    HUYA.EClientTemplateType.TPL_MIRROR,
+    HUYA.EClientTemplateType.TPL_HUYAAPP,
+    HUYA.EClientTemplateType.TPL_PC
+];
+const GIFT_LIST_RESPONSE_TIMEOUT_MS = 5000;
+
 // 虎牙礼物目录里这些“开通/续费守护”项的价格是 0.1 元占位，
 // 实际购买价按下面覆盖，避免高价值礼物因为目录价错误而不触发感谢。
 const GIFT_PRICE_OVERRIDES = {
@@ -17,9 +26,7 @@ const GIFT_PRICE_OVERRIDES = {
     "21115": 9999, // 开通至尊守护
     "21117": 300,  // 续费初爱守护
     "21119": 1314, // 续费超级守护
-    "21121": 9999, // 续费至尊守护
-    "21499": 1,    // 超粉扭蛋；不在礼物目录中，按每个 1 元处理
-    "23097": 1     // 贵族水晶；不在礼物目录中，按每个 1 元处理
+    "21121": 9999  // 续费至尊守护
 };
 
 const request = require('request-promise');
@@ -39,6 +46,8 @@ class client extends events{
         this._client = null;
         this._gift_info = {};
         this._gift_list_loaded = false;
+        this._gift_list_pending = 0;
+        this._gift_list_fallback_timer = null;
         this._pending_gift_msgs = [];
         this._unknown_gift_log_at = new Map();
         this._itemParseWarnAt = new Map();
@@ -251,8 +260,15 @@ class client extends events{
                     icon: icon
                 }
             });
-            this._gift_list_loaded = true;
-            this._flush_pending_gift_msgs();
+            this._gift_list_pending = Math.max(0, this._gift_list_pending - 1);
+            if (this._gift_list_pending === 0) {
+                this._gift_list_loaded = true;
+                if (this._gift_list_fallback_timer) {
+                    clearTimeout(this._gift_list_fallback_timer);
+                    this._gift_list_fallback_timer = null;
+                }
+                this._flush_pending_gift_msgs();
+            }
         });
         this._emitter.on("sendMessage", msg => {
         });
@@ -352,10 +368,25 @@ class client extends events{
     }
 
     _get_gift_list() {
-        let prop_req = new HUYA.GetPropsListReq()
-        prop_req.tUserId = this._main_user_id
-        prop_req.iTemplateType = HUYA.EClientTemplateType.TPL_MIRROR
-        this._send_wup("PropsUIServer", "getPropsList", prop_req)
+        this._gift_list_pending = GIFT_LIST_TEMPLATES.length;
+        if (this._gift_list_fallback_timer) {
+            clearTimeout(this._gift_list_fallback_timer);
+            this._gift_list_fallback_timer = null;
+        }
+        for (const templateType of GIFT_LIST_TEMPLATES) {
+            let prop_req = new HUYA.GetPropsListReq();
+            prop_req.tUserId = this._main_user_id;
+            prop_req.iTemplateType = templateType;
+            prop_req.lPresenterUid = (this._info && this._info.yyuid) || 0;
+            this._send_wup("PropsUIServer", "getPropsList", prop_req);
+        }
+        this._gift_list_fallback_timer = setTimeout(() => {
+            this._gift_list_fallback_timer = null;
+            if (this._gift_list_loaded) return;
+            this._gift_list_loaded = true;
+            this._flush_pending_gift_msgs();
+        }, GIFT_LIST_RESPONSE_TIMEOUT_MS);
+        if (this._gift_list_fallback_timer.unref) this._gift_list_fallback_timer.unref();
     }
 
     _get_chat_list() {
