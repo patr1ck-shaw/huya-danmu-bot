@@ -373,6 +373,16 @@ class client extends events{
                 icon: null
             };
         }
+        // 兜底：目录未收录但广播带了作品名时，按 0 价放行。
+        // 0 价礼物会在 gate 里走 belowThreshold，只计入统计，不会误发感谢；
+        // 这样至少不会让礼物事件凭空消失，便于后续补全目录。
+        if (messageName) {
+            return {
+                name: messageName,
+                price: 0,
+                icon: null
+            };
+        }
         return null;
     }
 

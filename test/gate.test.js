@@ -138,24 +138,32 @@ test('连击结算后，同一支付单的新周期不会重复感谢', () => {
     assert.equal(queued.length, 1);
 });
 
-test('冷却：同一用户同一礼物冷却期内的第二次独立送礼被跳过，冷却过后再感谢', () => {
+test('冷却：键含 payId 后不同支付单不再互相压制', () => {
     const { gate, queued, advance } = makeGate({ giftThankCooldownMs: 15000 });
 
-    // 第一笔：结算发生在 now+6000，冷却起点也是那时
     gate.handleGift(gift({ pay_id: 'pay-a', group_key: 'pay-a|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
     advance(6000);
     assert.equal(queued.length, 1);
 
-    // 冷却内第二次（不同支付单、不同事件 id）→ 结算时命中冷却
+    // 冷却期内第二笔，但支付单不同 → 不再被冷却拦截
     gate.handleGift(gift({ id: 'evt-2', pay_id: 'pay-b', group_key: 'pay-b|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
     advance(6000);
+    assert.equal(queued.length, 2);
+    assert.equal(gate.stats.giftCooldownSkipped, 0);
+});
+
+test('冷却：无 payId 的礼物仍按 uid|gfid 兜底节流', () => {
+    const { gate, queued, advance } = makeGate({ giftThankCooldownMs: 15000 });
+
+    gate.handleGift(gift({ gfcnt: 100, price_big: 1, price_total: 100 }));
+    assert.equal(queued.length, 1);
+
+    gate.handleGift(gift({ id: 'evt-2', gfcnt: 100, price_big: 1, price_total: 100 }));
     assert.equal(queued.length, 1);
     assert.equal(gate.stats.giftCooldownSkipped, 1);
 
-    // 冷却过后第三次 → 正常感谢
-    advance(10000);
-    gate.handleGift(gift({ id: 'evt-3', pay_id: 'pay-c', group_key: 'pay-c|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
-    advance(6000);
+    advance(16000);
+    gate.handleGift(gift({ id: 'evt-3', gfcnt: 100, price_big: 1, price_total: 100 }));
     assert.equal(queued.length, 2);
 });
 
@@ -176,4 +184,54 @@ test('队列上限生效', () => {
     assert.equal(gate.handleGift(gift({ gfcnt: 10, price_big: 1, price_total: 10, gfid: 521 })).action, 'belowThreshold');
     assert.equal(queued.length, 1);
     advance(10);
+});
+
+test('冷却：不同支付单在冷却期内也各自感谢（冷却键含 payId）', () => {
+    const ctx = makeGate({ giftThankCooldownMs: 15000 });
+    const { gate, queued, advance } = ctx;
+
+    gate.handleGift(gift({ id: 'a1', pay_id: 'pay-a', group_key: 'pay-a|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
+    advance(6000);
+    assert.equal(queued.length, 1);
+
+    // 2 秒后又一笔独立支付单：旧行为会被冷却吞掉，现在应当各自感谢
+    gate.handleGift(gift({ id: 'b1', pay_id: 'pay-b', group_key: 'pay-b|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
+    advance(6000);
+    assert.equal(queued.length, 2, '跨支付单不应被冷却压制');
+    assert.equal(gate.stats.giftCooldownSkipped, 0);
+});
+
+test('冷却：同一支付单不会重复感谢（combo 已保证，冷却不再误伤）', () => {
+    const { gate, queued, advance } = makeGate({ giftThankCooldownMs: 15000 });
+
+    gate.handleGift(gift({ pay_id: 'pay-x', group_key: 'pay-x|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
+    advance(300);
+    // 同一支付单的连击增量：仍被 combo 收走，不产生第二次感谢
+    gate.handleGift(gift({ id: 'x-second', pay_id: 'pay-x', group_key: 'pay-x|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
+    advance(6000);
+    assert.equal(queued.length, 1);
+});
+
+test('冷却：显式 0 表示关闭冷却，连续独立送礼都感谢', () => {
+    const { gate, queued, advance } = makeGate({ giftThankCooldownMs: 0 });
+
+    for (const tag of ['p1', 'p2', 'p3']) {
+        gate.handleGift(gift({ id: 'evt-' + tag, pay_id: 'pay-' + tag, group_key: 'pay-' + tag + '|10086|520', gfcnt: 100, price_big: 1, price_total: 100 }));
+        advance(6000);
+    }
+    assert.equal(queued.length, 3, '冷却关闭后每一笔独立送礼都应感谢');
+    assert.equal(gate.stats.giftCooldownSkipped, 0);
+});
+
+test('非负整数解析：0 合法，负数与空值回退默认', () => {
+    const { nonNegativeInt, positiveInt } = require('../lib/gate');
+    assert.equal(nonNegativeInt(0, 15000), 0);
+    assert.equal(nonNegativeInt('0', 15000), 0);
+    assert.equal(nonNegativeInt(-1, 15000), 15000);
+    assert.equal(nonNegativeInt(undefined, 15000), 15000);
+    assert.equal(nonNegativeInt('abc', 15000), 15000);
+    assert.equal(nonNegativeInt(3000, 15000), 3000);
+    // positiveInt 保持原语义：0 仍回退
+    assert.equal(positiveInt(0, 5000), 5000);
+    assert.equal(positiveInt(8000, 5000), 8000);
 });

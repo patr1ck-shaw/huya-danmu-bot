@@ -22,7 +22,7 @@ const fs = require("fs");
 const path = require("path");
 const receiveClient = require("./client/receiveClient");
 const sendClient = require("./client/sendClient");
-const { WelcomeGate, cleanText, formatMoney, positiveInt } = require("./lib/gate");
+const { WelcomeGate, cleanText, formatMoney, positiveInt, nonNegativeInt } = require("./lib/gate");
 
 const ROOM_ID = process.argv[2] || process.env.HUYA_ROOM_ID || "19021165";
 const COOKIE_FILE = path.join(__dirname, "huya-cookie.local.json");
@@ -44,7 +44,8 @@ const MIN_SEND_INTERVAL_MS = positiveInt(process.env.WELCOME_MIN_SEND_INTERVAL_M
 const MAX_QUEUE = positiveInt(process.env.WELCOME_MAX_QUEUE, 20);
 const GIFT_THANK_MIN_TOTAL = positiveNumber(process.env.GIFT_THANK_MIN_TOTAL, 66);
 const GIFT_DEDUPE_WINDOW_MS = positiveInt(process.env.GIFT_DEDUPE_WINDOW_MS, 5000);
-const GIFT_THANK_COOLDOWN_MS = positiveInt(process.env.GIFT_THANK_COOLDOWN_MS, 15000);
+// 冷却允许写 0 表示关闭：显式 0 不再被回退成默认值。
+const GIFT_THANK_COOLDOWN_MS = nonNegativeInt(process.env.GIFT_THANK_COOLDOWN_MS, 15000);
 const GIFT_COMBO_WINDOW_MS = positiveInt(process.env.GIFT_COMBO_WINDOW_MS, 5000);
 const LOGIN_TIMEOUT_MS = positiveInt(process.env.WELCOME_LOGIN_TIMEOUT_MS, 30000);
 const RUN_SECONDS = positiveInt(process.env.WELCOME_RUN_SECONDS, 0);
