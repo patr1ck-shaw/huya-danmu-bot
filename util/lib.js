@@ -1192,8 +1192,8 @@ Taf.Wup = function () {
             this.sFuncName = t.readString(6, !0),
             this.sBuffer = t.readBytes(7, !0),
             this.iTimeout = t.readInt32(8, !0),
-            this.context = t.readMap(9, !0),
-            this.status = t.readMap(10, !0)
+            this.context = t.readMap(9, !0, this.context),
+            this.status = t.readMap(10, !0, this.status)
     }
     ,
     Taf.Wup.prototype.decode = function (t) {
