@@ -1,0 +1,9 @@
+node_modules
+logs
+.git
+.env*
+*.log
+*.local.json
+huya-cookie.local.json
+gift-list-*.json
+test.original.js

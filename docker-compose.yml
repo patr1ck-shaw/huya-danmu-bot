@@ -1,0 +1,15 @@
+services:
+  huya-bot:
+    image: "${GHCR_IMAGE:-huya-danmu-bot:local}"
+    build: .
+    container_name: huya-bot
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    env_file:
+      - .env
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

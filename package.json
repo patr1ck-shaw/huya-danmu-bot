@@ -1,0 +1,21 @@
+{
+  "name": "huya-danmu-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Huya noble welcome and gift thanks bot with Telegram cookie alerts",
+  "scripts": {
+    "start": "node start.js",
+    "check-cookie": "node cookie-check.js",
+    "watchdog": "node cookie-watchdog.js",
+    "notify-test": "node notify.js --test",
+    "test": "node welcome-bot.selftest.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0",
+    "md5": "^2.3.0",
+    "to-arraybuffer": "^1.0.1",
+    "request": "^2.88.2",
+    "request-promise": "^4.2.6",
+    "log4js": "^6.9.1"
+  }
+}

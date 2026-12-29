@@ -1,0 +1,10 @@
+node_modules/
+logs/
+state/
+.env
+.env.*
+!.env.example
+huya-cookie.local.json
+*.local.json
+*.log
+gift-list-*.json
