@@ -303,6 +303,14 @@ class client extends events{
             }
         }
         let id = md5(JSON.stringify(msg));
+        // 连击进度：虎牙会在连击过程中推送“本组累计数量”（如 10→20→30），
+        // 这类中间消息不能被当成多笔独立送礼反复感谢。
+        // pay_id 用于识别协议级重放，group_key/group_total 用于识别连击增量。
+        const payId = typeof msg.strPayId === 'string' ? msg.strPayId.trim() : '';
+        const groupTotal = Number(msg.iItemCountByGroup) || 0;
+        // 连击增量消息会重复同一份 strPayId，也可能逐步增加 iItemCountByGroup；
+        // 所以分组键只用 支付单/用户/礼物 三个稳定字段，不能把数量加进去。
+        const groupKey = payId + "|" + String(msg.lSenderUid) + "|" + String(msg.iItemType);
         return {
             id: id,
             type: 'dgb',
@@ -317,7 +325,12 @@ class client extends events{
             gift_name: gift.name,
             gift_icon: gift.icon,
             price_big: gift.price,
-            price_total: msg.iItemCount * gift.price
+            price_total: msg.iItemCount * gift.price,
+            pay_id: payId,
+            combo_status: msg.iComboStatus,
+            group_total: groupTotal,
+            group_uid: String(msg.lSenderUid) + "|" + String(msg.iItemType),
+            group_key: groupKey
         };
     }
 

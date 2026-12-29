@@ -122,7 +122,8 @@ docker compose up -d --force-recreate
 | `WELCOME_DEDUPE_WINDOW_MS` | `300000` | 同一用户进场欢迎去重，5 分钟 |
 | `WELCOME_MAX_QUEUE` | `20` | 发送队列上限 |
 | `GIFT_THANK_MIN_TOTAL` | `66` | 礼物感谢最低总价值（元） |
-| `GIFT_THANK_COOLDOWN_MS` | `60000` | 同用户同礼物感谢冷却（60 秒） |
+| `GIFT_COMBO_WINDOW_MS` | `5000` | 连击合并窗口：同一支付单静默 5 秒后按最终数量感谢一次 |
+| `GIFT_THANK_COOLDOWN_MS` | `15000` | 同用户同礼物感谢冷却（15 秒），只兜底刷屏 |
 | `GIFT_DEDUPE_WINDOW_MS` | `5000` | 同一礼物事件去重（5 秒） |
 | `WELCOME_MIN_SEND_INTERVAL_MS` | `3000` | 全局消息最小发送间隔 |
 | `WELCOME_LOGIN_TIMEOUT_MS` | `30000` | 发送端登录超时 |
