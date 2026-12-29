@@ -17,7 +17,9 @@ const GIFT_PRICE_OVERRIDES = {
     "21115": 9999, // 开通至尊守护
     "21117": 300,  // 续费初爱守护
     "21119": 1314, // 续费超级守护
-    "21121": 9999  // 续费至尊守护
+    "21121": 9999, // 续费至尊守护
+    "21499": 1,    // 超粉扭蛋；不在礼物目录中，按每个 1 元处理
+    "23097": 1     // 贵族水晶；不在礼物目录中，按每个 1 元处理
 };
 
 const request = require('request-promise');
@@ -296,8 +298,24 @@ class client extends events{
         this.emit('message', this._build_gift_msg(msg, gift));
     }
 
+    _resolve_gift(msg) {
+        const gfid = msg.iItemType + '';
+        const gift = this._gift_info[gfid];
+        if (gift) return gift;
+
+        // 目录里没有、但有手工价格覆盖的礼物，使用消息自带的名称。
+        if (GIFT_PRICE_OVERRIDES[gfid] != null) {
+            return {
+                name: msg.sPropsName || ("礼物" + gfid),
+                price: GIFT_PRICE_OVERRIDES[gfid],
+                icon: null
+            };
+        }
+        return null;
+    }
+
     _handle_gift_msg(msg) {
-        let gift = this._gift_info[msg.iItemType + ''];
+        const gift = this._resolve_gift(msg);
         if (!gift) {
             // 只在首次礼物目录尚未加载时短暂缓存；目录已经加载后仍不认识的，
             // 说明它不在当前礼物目录里，不再占用待处理队列。
@@ -324,7 +342,7 @@ class client extends events{
         if (!this._pending_gift_msgs.length) return;
         let pending = this._pending_gift_msgs.splice(0, this._pending_gift_msgs.length);
         for (let msg of pending) {
-            let gift = this._gift_info[msg.iItemType + ''];
+            let gift = this._resolve_gift(msg);
             if (gift) {
                 this._emit_gift_msg(msg, gift);
             } else {

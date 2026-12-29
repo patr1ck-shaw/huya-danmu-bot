@@ -12,7 +12,8 @@
 //   WELCOME_RUN_SECONDS  运行多少秒后自动退出；默认 0 表示一直运行
 //   WELCOME_SKIP_SELF  设为 1 时跳过机器人账号自己的进场；默认 0，方便用同一账号测试
 //   WELCOME_DEBUG_GIFTS  设为 1 时打印每条收到的礼物事件，方便排查为什么没触发感谢
-// 欢迎黑名单：昵称包含“爵/贵族/九戒/退”时跳过；nl_name 只用于显示，不参与过滤。
+//   WELCOME_BLACKLIST  欢迎黑名单，逗号分隔；昵称包含任一关键词就跳过；默认：爵,贵族,九戒,退网,对味
+// 欢迎黑名单由 WELCOME_BLACKLIST 控制；nl_name 只用于显示，不参与过滤。
 const fs = require("fs");
 const path = require("path");
 const receiveClient = require("./client/receiveClient");
@@ -31,6 +32,12 @@ function positiveNumber(value, fallback) {
     return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+function parseBlacklist(value) {
+    // 未设置时使用原来的默认关键词；显式设为空字符串表示禁用欢迎黑名单。
+    if (value === undefined) return ["爵", "贵族", "九戒", "退网", "对味"];
+    return Array.from(new Set(String(value).split(/[,，\n]+/).map(word => word.trim()).filter(Boolean)));
+}
+
 const DEDUPE_WINDOW_MS = positiveInt(process.env.WELCOME_DEDUPE_WINDOW_MS, 5 * 60 * 1000);
 const MIN_NOBLE_LEVEL = positiveInt(process.env.WELCOME_MIN_NOBLE_LEVEL, 4);
 const MIN_SEND_INTERVAL_MS = positiveInt(process.env.WELCOME_MIN_SEND_INTERVAL_MS, 3000);
@@ -42,6 +49,7 @@ const LOGIN_TIMEOUT_MS = positiveInt(process.env.WELCOME_LOGIN_TIMEOUT_MS, 30000
 const RUN_SECONDS = positiveInt(process.env.WELCOME_RUN_SECONDS, 0);
 const SKIP_SELF = process.env.WELCOME_SKIP_SELF === "1";
 const DEBUG_GIFTS = process.env.WELCOME_DEBUG_GIFTS === "1";
+const WELCOME_BLACKLIST = parseBlacklist(process.env.WELCOME_BLACKLIST);
 
 function parseCookieString(str) {
     return String(str).split(";").map(part => part.trim()).filter(Boolean).map(part => {
@@ -114,11 +122,14 @@ function buildWelcome(msg) {
 }
 
 function getWelcomeBlacklistHit(msg) {
-    // 贵族资格只看 nl 等级；昵称黑名单独立生效，包含“爵/贵族/九戒/退”就跳过。
+    // 贵族资格只看 nl 等级；昵称黑名单独立生效，由 WELCOME_BLACKLIST 配置。
     // nl_name 不参与判断，也不因为等级高就绕过昵称黑名单。
     const rawNickname = String(msg.nn == null ? "" : msg.nn).trim();
-    if (/(爵|贵族|九戒|退)/.test(rawNickname)) {
-        return "昵称=" + cleanText(rawNickname, 20);
+    const nickname = rawNickname.toLowerCase();
+    for (const word of WELCOME_BLACKLIST) {
+        if (nickname.includes(word.toLowerCase())) {
+            return "昵称=" + cleanText(rawNickname, 20) + " 命中=" + cleanText(word, 20);
+        }
     }
     return "";
 }

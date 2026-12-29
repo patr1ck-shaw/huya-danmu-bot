@@ -2,8 +2,8 @@
 
 虎牙直播间机器人，单镜像、单容器运行：
 
-- 贵族进场欢迎：默认 `nl >= 4`；昵称含 `爵`、`贵族`、`九戒`、`退` 时跳过。
-- 礼物感谢：单次总价值 `>= 66` 元；同一用户、同一礼物 60 秒冷却。
+- 贵族进场欢迎：默认 `nl >= 4`；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
+- 礼物感谢：单次总价值 `>= 66` 元；同一用户、同一礼物 60 秒冷却；超粉扭蛋、贵族水晶按 1 元/个计算。
 - Cookie 看门狗：每 30 分钟检查登录，失败时发送 Telegram 告警。
 
 镜像：`ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`
@@ -41,6 +41,16 @@ TELEGRAM_CHAT_ID=123456789
 ```
 
 `HUYA_COOKIES` 是浏览器导出的完整 Cookie 字符串，必须包含 `yyuid=...`，整行放在一个环境变量里。Telegram 配置用于接收 Cookie 失效告警。
+
+### 修改欢迎黑名单
+
+`WELCOME_BLACKLIST` 用英文或中文逗号分隔关键词，昵称包含任意一个就跳过欢迎；设为空字符串表示不启用黑名单。修改后不需要重新构建镜像，重新创建容器即可：
+
+```bash
+nano .env
+docker compose up -d --force-recreate
+docker compose logs -f --tail=100
+```
 
 ### 3. 查看实时日志
 
@@ -107,9 +117,14 @@ docker compose up -d --force-recreate
 | `COOKIE_NOTIFY_COOLDOWN_MS` | `21600000` | Telegram 告警冷却，6 小时 |
 | `COOKIE_CHECK_TIMEOUT_MS` | `30000` | 单次登录校验超时 |
 | `WELCOME_MIN_NOBLE_LEVEL` | `4` | 欢迎的最低贵族等级，4=公爵 |
+| `WELCOME_BLACKLIST` | `爵,贵族,九戒,退网,对味` | 欢迎黑名单关键词，逗号分隔；留空为不启用 |
+| `WELCOME_DEDUPE_WINDOW_MS` | `300000` | 同一用户进场欢迎去重，5 分钟 |
+| `WELCOME_MAX_QUEUE` | `20` | 发送队列上限 |
 | `GIFT_THANK_MIN_TOTAL` | `66` | 礼物感谢最低总价值（元） |
 | `GIFT_THANK_COOLDOWN_MS` | `60000` | 同用户同礼物感谢冷却（60 秒） |
+| `GIFT_DEDUPE_WINDOW_MS` | `5000` | 同一礼物事件去重（5 秒） |
 | `WELCOME_MIN_SEND_INTERVAL_MS` | `3000` | 全局消息最小发送间隔 |
+| `WELCOME_LOGIN_TIMEOUT_MS` | `30000` | 发送端登录超时 |
 | `TZ` | `Asia/Shanghai` | 时区 |
 
 ## 仓库结构
