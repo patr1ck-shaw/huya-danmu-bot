@@ -543,8 +543,20 @@ class client extends events{
                     try{
                         let wup = new Taf.Wup()
                         wup.decode(command.vData.buffer)
-                        let map = new (TafMx.WupMapping[wup.sFuncName])()
-                        wup.readStruct('tRsp', map, TafMx.WupMapping[wup.sFuncName])
+                        // OnUserHeartBeat 等空响应方法不带 tRsp，属正常情况，不能记 error。
+                        // 未登记到 WupMapping 的方法名也无法构造结构体，直接跳过。
+                        const mapCls = TafMx.WupMapping[wup.sFuncName]
+                        if (!mapCls) {
+                            if (process.env.HUYA_DEBUG) console.log('[debug] 未登记的 wup 响应:', wup.sFuncName)
+                            break
+                        }
+                        // 心跳类返回体为空（vData 只有包头没有 body），newdata 里不会有 tRsp。
+                        if (!wup.newdata || wup.newdata.size === 0) {
+                            if (process.env.HUYA_DEBUG) console.log('[debug] 空 wup 响应:', wup.sFuncName)
+                            break
+                        }
+                        let map = new mapCls()
+                        wup.readStruct('tRsp', map, mapCls)
                         this._emitter.emit(wup.sFuncName, map)
                     }catch (e) {
                         log.error("返回方法处理异常", e)
