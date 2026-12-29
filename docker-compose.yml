@@ -1,7 +1,6 @@
 services:
   huya-bot:
-    image: "${GHCR_IMAGE:-huya-danmu-bot:local}"
-    build: .
+    image: ghcr.io/patr1ck-shaw/huya-danmu-bot:latest
     container_name: huya-bot
     init: true
     restart: unless-stopped
