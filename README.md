@@ -67,7 +67,12 @@ docker compose logs -f --tail=100
 docker logs -f --tail=100 huya-bot
 ```
 
-`Ctrl+C` 只会退出日志跟随，不会停止容器。
+`docker logs` / `docker compose logs` 收集到的机器人和 Cookie 看门狗 stdout、stderr 会实时保留在 Docker 控制台，同时合并镜像到独立的 `/app/logs/docker.log`（不会覆盖原有日期应用日志）；文件按 `.1`、`.2` 轮转，每份最大 10 MiB，日志随 `huya-bot-logs` 命名卷持久化。查看镜像文件：
+
+```bash
+docker exec huya-bot sh -c 'ls -lh /app/logs/docker.log*'
+docker exec huya-bot sh -c 'tail -n 100 /app/logs/docker.log'
+```
 
 ## 常用指令
 

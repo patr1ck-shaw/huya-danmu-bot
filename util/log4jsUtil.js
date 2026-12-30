@@ -25,7 +25,12 @@ log4js.configure({
         data_file: dateFile('log'),
         error_file: dateFile('log_error'),
         data_file_2: dateFile('log2'),
-        error_file_2: dateFile('log2_error')
+        error_file_2: dateFile('log2_error'),
+        docker_file: {
+            type: 'file', filename: path.join(LOG_DIR, 'docker.log'),
+            maxLogSize: 10 * 1024 * 1024, backups: 2, compress: false,
+            layout: { type: 'pattern', pattern: '%m' }
+        }
     },
     categories: {
         default: { appenders: ['data_file', 'console'], level: 'info' },
@@ -33,7 +38,8 @@ log4js.configure({
         production: { appenders: ['data_file'], level: 'warn' },
         console: { appenders: ['console'], level: 'debug' },
         debug: { appenders: ['console'], level: 'debug' },
-        error_log: { appenders: ['error_file', 'console'], level: 'error' }
+        error_log: { appenders: ['error_file', 'console'], level: 'error' },
+        docker_log: { appenders: ['docker_file'], level: 'info' }
     }
 });
 
@@ -45,3 +51,4 @@ module.exports.log2 = log2;
 module.exports.error = function(message, ...args) {
     error.error(message, ...args);
 };
+module.exports.dockerLog = log4js.getLogger('docker_log');

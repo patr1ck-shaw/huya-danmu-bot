@@ -4,13 +4,32 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { performance } = require("perf_hooks");
+const { StringDecoder } = require("string_decoder");
+const dockerLog = require("./util/log4jsUtil").dockerLog;
+
+function captureChildOutput(child, stream, logger = dockerLog, output = process[stream]) {
+    const decoder = new StringDecoder("utf8");
+    let pending = "";
+    child[stream].on("data", chunk => {
+        // 原始字节立即透传，不依赖换行，保留 docker logs 的实时表现。
+        output.write(chunk);
+        pending += decoder.write(chunk);
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) logger.info(`[${stream}] ${line}`);
+    });
+    child[stream].on("end", () => {
+        pending += decoder.end();
+        if (pending) logger.info(`[${stream}] ${pending}`);
+    });
+}
 
 function ms(value, fallback) {
     const n = Number(value);
     return Number.isFinite(n) && n > 0 ? Math.min(2147483647, Math.max(500, Math.floor(n))) : fallback;
 }
 
-function createSupervisor({ specs, spawnChild, baseMs, maxMs, stableMs, onStop,
+function createSupervisor({ specs, spawnChild, captureOutput = () => {}, baseMs, maxMs, stableMs, onStop,
     now = () => performance.now(), random = Math.random,
     schedule = setTimeout, cancel = clearTimeout, log = console }) {
     const workers = specs.map(([name, file]) => ({ name, file, child: null, retry: null, nextDelay: baseMs, disabled: false }));
@@ -64,6 +83,7 @@ function createSupervisor({ specs, spawnChild, baseMs, maxMs, stableMs, onStop,
             return;
         }
         worker.child = child;
+        captureOutput(child);
         child.once("spawn", () => { startedAt = now(); });
         child.on("error", err => {
             if (settled) return;
@@ -148,7 +168,11 @@ function main() {
     const baseMs = ms(process.env.SUPERVISOR_RESTART_DELAY_MS, 3000);
     const supervisor = createSupervisor({
         specs: [["welcome-bot", "welcome-bot.js"], ["cookie-watchdog", "cookie-watchdog.js"]],
-        spawnChild: file => spawn(process.execPath, [path.join(__dirname, file)], { cwd: __dirname, stdio: "inherit" }),
+        spawnChild: file => spawn(process.execPath, [path.join(__dirname, file)], { cwd: __dirname, stdio: ["ignore", "pipe", "pipe"] }),
+        captureOutput: child => {
+            captureChildOutput(child, "stdout");
+            captureChildOutput(child, "stderr");
+        },
         baseMs,
         maxMs: Math.max(baseMs, ms(process.env.SUPERVISOR_RESTART_MAX_DELAY_MS, 60000)),
         stableMs: ms(process.env.SUPERVISOR_STABLE_UPTIME_MS, 60000),
@@ -164,4 +188,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { createSupervisor, createHeartbeat };
+module.exports = { createSupervisor, createHeartbeat, captureChildOutput };
