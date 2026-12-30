@@ -1,0 +1,67 @@
+name: Clean up old workflow runs
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: Number of newest completed workflow runs to retain
+        required: true
+        default: "3"
+        type: string
+      dry_run:
+        description: Only list runs that would be deleted
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cleanup-workflow-runs
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate retention count
+        env:
+          KEEP: ${{ inputs.keep }}
+        run: |
+          if ! [[ "$KEEP" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "keep must be an integer from 1 to 999" >&2
+            exit 1
+          fi
+
+      - name: List runs and optionally delete old completed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ inputs.keep }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mapfile -t RUN_IDS < <(
+            gh api --paginate "repos/$GH_REPO/actions/runs?per_page=100" \
+              --jq '.workflow_runs[] | select(.status == "completed") | [.created_at, .id] | @tsv' \
+              | sort -r -k1,1 \
+              | cut -f2
+          )
+          # This cleanup run is still in progress and is excluded from RUN_IDS,
+          # but it will itself become one of the newest retained runs on completion.
+          completed_to_keep=$((KEEP - 1))
+          echo "Completed workflow runs found: ${#RUN_IDS[@]}"
+          echo "Retaining newest $completed_to_keep completed runs plus this cleanup run (target total: $KEEP)."
+          if ((${#RUN_IDS[@]} <= completed_to_keep)); then
+            echo "Nothing to delete."
+            exit 0
+          fi
+          for run_id in "${RUN_IDS[@]:completed_to_keep}"; do
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "Would delete run $run_id"
+            else
+              echo "Deleting run $run_id"
+              gh api --method DELETE "repos/$GH_REPO/actions/runs/$run_id"
+            fi
+          done

@@ -5,7 +5,7 @@
 - 贵族进场欢迎：默认 `nl >= 4`；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
 - 礼物感谢：同一用户、同一礼物在 5 秒静默窗口内合并，合计 `>= 66` 元时感谢。重复事件不计数；广播提供累计数量时按累计进度处理，未提供时按单次件数累加。超粉扭蛋、贵族水晶由礼物目录按 1 元/个识别。
 - 镜像发布：CI 生成并更新 `latest` 镜像，Docker Compose 默认拉取该镜像。
-- 运行状态：容器通过 supervisor heartbeat 做本地 liveness 检查，不会在 healthcheck 中发起网络登录请求；应用日志保存在 `huya-bot-logs` named volume。
+- 运行状态：容器通过 supervisor heartbeat 做本地 liveness 检查，不会在 healthcheck 中发起网络登录请求；应用文件日志保存在 `huya-bot-logs` named volume，应用输出时间使用 `Asia/Shanghai`。Docker `json-file` 日志自身的 `time` 字段仍是 UTC。
 
 ## 使用
 
@@ -25,7 +25,11 @@ docker compose up -d
 docker compose ps
 ```
 
-`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。
+`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。容器时区设为 `Asia/Shanghai`；Docker `json-file` 元数据时间仍为 UTC。
+
+### 清理 Actions 历史
+
+仓库的 **Actions → Clean up old workflow runs → Run workflow** 可清理运行记录。默认 `dry_run=true`，只列出将删除的记录；确认清单后将 `dry_run` 设为 `false` 再运行。默认目标保留最新 3 条已完成运行，并保留本次清理运行；可调整 `keep`。该工作流需要仓库 Actions 权限允许 `GITHUB_TOKEN` 删除 workflow runs。
 
 ### 2. 配置 `.env`
 
