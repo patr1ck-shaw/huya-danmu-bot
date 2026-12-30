@@ -25,7 +25,7 @@ docker compose up -d
 docker compose ps
 ```
 
-`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。容器时区设为 `Asia/Shanghai`；Docker `json-file` 元数据时间仍为 UTC。
+`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。容器时区从 `.env` 的 `TZ` 配置注入；Docker `json-file` 元数据时间仍是 UTC。
 
 ### 清理 Actions 历史
 
@@ -135,7 +135,7 @@ docker compose up -d --force-recreate
 | `GIFT_DEDUPE_WINDOW_MS` | `5000` | 事件 ID 去重窗口，不短于连击合并窗口 |
 | `WELCOME_MIN_SEND_INTERVAL_MS` | `3000` | 全局消息最小发送间隔 |
 | `WELCOME_LOGIN_TIMEOUT_MS` | `30000` | 发送端登录超时 |
-| `TZ` | `Asia/Shanghai` | 时区 |
+| `TZ` | `.env` 中设置 `Asia/Shanghai` | 容器时区；需写入实际 `.env`（`.env.example` 不会自动生效） |
 
 ## 仓库结构
 
