@@ -70,8 +70,8 @@ console.log("[欢迎机器人] 进场去重窗口(ms):", DEDUPE_WINDOW_MS, "礼�
     "同用户同礼物感谢冷却(ms):", GIFT_THANK_COOLDOWN_MS, "连击合并窗口(ms):", GIFT_COMBO_WINDOW_MS,
     "最小发送间隔(ms):", MIN_SEND_INTERVAL_MS, "队列上限:", MAX_QUEUE);
 
-const receive = new receiveClient("10002", ROOM_ID);
-const sender = new sendClient("10002", ROOM_ID, config.nickname, config.cookies);
+const receive = new receiveClient("huya", ROOM_ID);
+const sender = new sendClient("huya", ROOM_ID, config.nickname, config.cookies);
 
 let pumpTimer = null;
 let lastSubmitAt = 0;
