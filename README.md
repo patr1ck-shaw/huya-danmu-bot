@@ -1,17 +1,16 @@
 # huya-danmu-bot
 
-虎牙直播间机器人，单镜像、单容器运行：
+## 项目介绍
 
-- 贵族进场欢迎：默认 `nl >= 4`；同一 UID 默认 10 秒内只欢迎一次；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
-- 礼物感谢：同一用户、同一礼物在 5 秒静默窗口内合并，合计 `>= 52` 元时感谢。重复事件不计数；广播提供累计数量时按累计进度处理，未提供时按单次件数累加。超粉扭蛋、贵族水晶由礼物目录按 1 元/个识别。
-- 镜像发布：CI 在构建镜像前执行生产依赖安全审计；本地 `test/` 不上传、不进入镜像。
-- 运行状态：容器通过 supervisor heartbeat 做本地 liveness 检查，不会在 healthcheck 中发起网络登录请求；应用文件日志保存在 `huya-bot-logs` named volume，应用输出时间使用 `Asia/Shanghai`。Docker `json-file` 日志自身的 `time` 字段仍是 UTC。
+这是一个面向虎牙直播间的弹幕机器人，可自动欢迎符合条件的贵族用户进场，并在礼物达到设定价值后发送感谢弹幕。机器人支持按 UID 去重、欢迎黑名单、礼物连击合并和重复事件过滤，减少重复弹幕与刷屏。
+
+项目通过 Docker Compose 以单容器方式运行，并提供 Cookie 登录状态监控与 Telegram 异常提醒，方便长期部署和维护。
 
 ## 使用
 
 以下命令按 root 用户执行；普通用户请在 Docker 命令前加 `sudo`。
 
-### 1. 启动
+### 启动
 
 ```bash
 cd ~
@@ -25,7 +24,7 @@ docker compose up -d
 docker compose ps
 ```
 
-### 2. 配置 `.env`
+### 配置 `.env`
 
 至少填写：
 
@@ -49,7 +48,7 @@ docker compose up -d --force-recreate
 docker compose logs -f --tail=100
 ```
 
-### 3. 查看实时日志
+### 查看实时日志
 
 ```bash
 docker compose logs -f --tail=100
