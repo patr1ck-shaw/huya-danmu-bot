@@ -353,7 +353,7 @@ class client extends events{
             const price = AI_PRICE_GIFT_PRICES[gfid];
             if (Number.isFinite(price) && price > 0) {
                 return {
-                    name: messageName || (catalogGift && catalogGift.name) || ("AI礼物" + gfid),
+                    name: messageName || (catalogGift && catalogGift.name) || "AI礼物",
                     price: price,
                     icon: (catalogGift && catalogGift.icon) || null
                 };

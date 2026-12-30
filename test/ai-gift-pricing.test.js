@@ -66,6 +66,15 @@ test('AI 动态作品事件不论先后都不单独生成礼物事件', () => {
     }
 });
 
+test('AI 基础档位无目录和广播名称时回退为通用 AI 礼物名称', () => {
+    const { client, emitted } = makeClient();
+
+    client._handle_gift_msg(aiGift(30283, ''));
+
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].gift_name, 'AI礼物');
+    assert.equal(emitted[0].price_big, 520);
+});
 test('普通目录礼物仍使用目录名称和目录价格', () => {
     const { client, emitted } = makeClient({
         '12345': { name: '魔法书', price: 99, icon: 'gift-icon' }

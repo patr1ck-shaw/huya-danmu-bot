@@ -12,7 +12,7 @@ const ROTATION = {
 };
 const layout = {
     type: 'pattern',
-    pattern: '[%d{yyyy-MM-dd HH:mm:ss.SSS}] [%p] - %m'
+    pattern: '[%d{yyyy-MM-dd hh:mm:ss.SSS}] [%p] - %m'
 };
 
 function dateFile(filename) {
