@@ -282,6 +282,13 @@ class client extends events{
             this.bar_list = msg.vVipBarItem.value;
         });
         this._emitter.on("sendMessage", msg => {
+            const status = Number(msg && msg.iStatus);
+            const detail = msg && msg.sToast ? "提示=" + msg.sToast : "";
+            if (status === 0) {
+                log.info(this.getInfo() + "虎牙发送响应 status=0" + (detail ? " " + detail : ""));
+            } else {
+                log.error(this.getInfo() + "虎牙发送响应 status=" + status + (detail ? " " + detail : ""));
+            }
         });
         this._emitter.on("getSequence", msg => {
             this.emit('getSequence', msg);

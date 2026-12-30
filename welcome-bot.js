@@ -152,9 +152,9 @@ function pumpQueue() {
             stats.submitted += 1;
             if (item.kind === "gift") stats.giftSubmitted += 1;
             else stats.welcomeSubmitted += 1;
-            console.log("[欢迎机器人] 已提交" + kindLabel + "弹幕(" + stats.submitted + "):", item.text,
+            console.log("[欢迎机器人] 弹幕已写入发送连接，等待虎牙响应(" + stats.submitted + "):", item.text,
                 "| " + item.detail,
-                "| 实际显示以直播间客户端为准");
+                "| 是否显示以虎牙响应和直播间客户端为准");
         } catch (e) {
             stats.sendErrors += 1;
             console.error("[欢迎机器人] 提交" + kindLabel + "弹幕失败:", item.text, e && e.message ? e.message : e);
