@@ -70,7 +70,7 @@ function probeCookie(config, timeoutMs, createSender = (...args) => new (require
         }
 
         try {
-            sender = createSender("10002", config.roomId, config.nickname, config.cookies);
+            sender = createSender("huya", config.roomId, config.nickname, config.cookies);
             sender.once("loginSuccess", () => finish(EXIT.OK, "登录成功：发送端登录校验通过。"));
             // 客户端仅在解码出非零 VerifyCookieRsp.iValidate 后发出 loginFail。
             sender.once("loginFail", () => finish(EXIT.REJECTED, "虎牙服务端明确拒绝了 Cookie 登录校验。"));
