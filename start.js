@@ -1,43 +1,123 @@
-// 单一容器入口：同时启动机器人和 Cookie 看门狗。
-// 两个子进程都在同一个容器内；任一退出后由本进程延迟重启。
+// 单一容器入口：监督机器人和 Cookie 看门狗，各自独立退避。
 const { spawn } = require("child_process");
 const path = require("path");
+const { performance } = require("perf_hooks");
 
-const RESTART_DELAY_MS = Math.max(500, Number(process.env.SUPERVISOR_RESTART_DELAY_MS) || 3000);
-const children = new Map();
-let shuttingDown = false;
-
-function start(name, file) {
-    if (shuttingDown) return;
-    const child = spawn(process.execPath, [path.join(__dirname, file)], {
-        cwd: __dirname,
-        env: process.env,
-        stdio: "inherit"
-    });
-    children.set(name, child);
-    child.on("error", err => {
-        console.error("[supervisor] " + name + " 启动失败:", err && err.message ? err.message : err);
-    });
-    child.on("exit", (code, signal) => {
-        children.delete(name);
-        if (shuttingDown) return;
-        console.error("[supervisor] " + name + " 已退出 code=" + code + " signal=" + signal + "，" + RESTART_DELAY_MS + "ms 后重启");
-        setTimeout(() => start(name, file), RESTART_DELAY_MS);
-    });
+function ms(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.min(2147483647, Math.max(500, Math.floor(n))) : fallback;
 }
 
-function stop(signal) {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log("[supervisor] 收到 " + signal + "，正在停止子进程");
-    for (const child of children.values()) {
-        try { child.kill(signal); } catch (_) {}
+function createSupervisor({ specs, spawnChild, baseMs, maxMs, stableMs, onStop,
+    now = () => performance.now(), random = Math.random,
+    schedule = setTimeout, cancel = clearTimeout, log = console }) {
+    const workers = specs.map(([name, file]) => ({ name, file, child: null, retry: null, nextDelay: baseMs, disabled: false }));
+    let stopping = false;
+    let started = false;
+    let shutdownTimer = null;
+    let shutdownFinished = false;
+
+    function finishShutdown() {
+        if (shutdownFinished) return;
+        shutdownFinished = true;
+        if (shutdownTimer !== null) cancel(shutdownTimer);
+        shutdownTimer = null;
+        onStop(0);
     }
-    setTimeout(() => process.exit(0), 5000);
+
+    function launch(worker) {
+        if (stopping) return;
+        worker.retry = null;
+        let child;
+        let startedAt = null;
+        let settled = false;
+
+        function settle(code, signal, description) {
+            // Node 的 error 后可能仍发出 exit；只收尾及排一次重启。
+            if (settled) return;
+            settled = true;
+            worker.child = null;
+            if (stopping) {
+                if (workers.every(w => !w.child)) finishShutdown();
+                return;
+            }
+            if (code === 2 && !signal) {
+                worker.disabled = true;
+                log.error("[supervisor] " + worker.name + " 配置错误 (exit=2)，停止自动重启该子进程；修复后请重新启动服务");
+                if (workers.every(w => w.disabled)) onStop(2);
+                return;
+            }
+            if (startedAt !== null && now() - startedAt >= stableMs) worker.nextDelay = baseMs;
+            const windowMs = worker.nextDelay;
+            const delay = Math.floor(windowMs * (0.75 + random() * 0.25));
+            worker.nextDelay = Math.min(maxMs, windowMs * 2);
+            log.error("[supervisor] " + worker.name + " " + description + "，" + delay + "ms 后重启");
+            worker.retry = schedule(() => launch(worker), delay);
+        }
+
+        try {
+            child = spawnChild(worker.file);
+        } catch (err) {
+            settle(null, null, "启动失败: " + (err.code || "spawn"));
+            return;
+        }
+        worker.child = child;
+        child.once("spawn", () => { startedAt = now(); });
+        child.on("error", err => {
+            if (settled) return;
+            if (startedAt === null) settle(null, null, "启动失败: " + (err.code || "spawn"));
+            else log.error("[supervisor] " + worker.name + " 子进程操作失败: " + (err.code || "child error"));
+        });
+        child.once("exit", (code, signal) => settle(code, signal, "已退出 code=" + code + " signal=" + signal));
+    }
+
+    return {
+        start() {
+            if (!started && !stopping) {
+                started = true;
+                workers.forEach(launch);
+            }
+        },
+        stop(signal) {
+            if (stopping) return;
+            stopping = true;
+            log.log("[supervisor] 收到 " + signal + "，正在停止子进程");
+            for (const worker of workers) {
+                if (worker.retry !== null) cancel(worker.retry);
+                worker.retry = null;
+            }
+            if (workers.every(w => !w.child)) return finishShutdown();
+            shutdownTimer = schedule(() => {
+                for (const worker of workers) {
+                    if (worker.child) {
+                        try { worker.child.kill("SIGKILL"); } catch (_) {}
+                    }
+                }
+                finishShutdown();
+            }, 5000);
+            for (const worker of workers) {
+                if (worker.child) {
+                    try { worker.child.kill(signal); } catch (_) {}
+                }
+            }
+        }
+    };
 }
 
-start("welcome-bot", "welcome-bot.js");
-start("cookie-watchdog", "cookie-watchdog.js");
+function main() {
+    const baseMs = ms(process.env.SUPERVISOR_RESTART_DELAY_MS, 3000);
+    const supervisor = createSupervisor({
+        specs: [["welcome-bot", "welcome-bot.js"], ["cookie-watchdog", "cookie-watchdog.js"]],
+        spawnChild: file => spawn(process.execPath, [path.join(__dirname, file)], { cwd: __dirname, stdio: "inherit" }),
+        baseMs,
+        maxMs: Math.max(baseMs, ms(process.env.SUPERVISOR_RESTART_MAX_DELAY_MS, 60000)),
+        stableMs: ms(process.env.SUPERVISOR_STABLE_UPTIME_MS, 60000),
+        onStop: code => process.exit(code)
+    });
+    process.on("SIGINT", () => supervisor.stop("SIGINT"));
+    process.on("SIGTERM", () => supervisor.stop("SIGTERM"));
+    supervisor.start();
+}
 
-process.on("SIGINT", () => stop("SIGINT"));
-process.on("SIGTERM", () => stop("SIGTERM"));
+if (require.main === module) main();
+module.exports = { createSupervisor };

@@ -1,98 +1,102 @@
-// 检查当前 Cookie 是否仍能通过虎牙发送端登录校验。
-// 用法：node cookie-check.js
-// 退出码：0=登录成功；1=登录失败/超时；2=配置错误
-// 注意：这里只做登录校验，不发送任何弹幕/礼物消息。
+// 检查发送端登录，不发送弹幕或礼物。用法：node cookie-check.js
+// 退出码：0=通过；2=配置错误；3=临时失败；4=服务端明确拒绝。
 const fs = require("fs");
 const path = require("path");
-const sendClient = require("./client/sendClient");
 
+const EXIT = Object.freeze({ OK: 0, CONFIG: 2, TEMPORARY: 3, REJECTED: 4 });
 const COOKIE_FILE = path.join(__dirname, "huya-cookie.local.json");
-const ROOM_ID = process.env.HUYA_ROOM_ID || "19021165";
-const TIMEOUT_MS = Math.max(1000, Number(process.env.COOKIE_CHECK_TIMEOUT_MS) || 30000);
 
-function parseCookieString(str) {
-    return String(str).split(";").map(part => part.trim()).filter(Boolean).map(part => {
-        const idx = part.indexOf("=");
-        if (idx <= 0) return null;
-        return { name: part.slice(0, idx).trim(), value: part.slice(idx + 1).trim() };
-    }).filter(Boolean);
+function getCheckTimeout(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.min(2147473647, Math.max(1000, Math.floor(n))) : 30000;
 }
 
 function normalizeCookies(cookies) {
-    if (typeof cookies === "string") return parseCookieString(cookies);
-    if (Array.isArray(cookies)) return cookies.filter(c => c && c.name && typeof c.value === "string");
+    if (typeof cookies === "string") {
+        return cookies.split(";").map(part => {
+            const idx = part.indexOf("=");
+            if (idx <= 0) return null;
+            return { name: part.slice(0, idx).trim(), value: part.slice(idx + 1).trim() };
+        }).filter(c => c && c.name);
+    }
+    if (Array.isArray(cookies)) return cookies.filter(c => c && typeof c.name === "string" && c.name && typeof c.value === "string");
     return [];
 }
 
-function loadConfig() {
-    if (process.env.HUYA_COOKIES) {
-        return {
-            nickname: process.env.HUYA_NICKNAME || "测试账号",
-            cookies: normalizeCookies(process.env.HUYA_COOKIES),
-            source: "env"
-        };
+function loadConfig(env = process.env, files = fs, defaultNickname = "测试账号") {
+    const fromEnv = Boolean(env.HUYA_COOKIES);
+    let raw = {};
+    if (!fromEnv) {
+        let text;
+        try {
+            text = files.readFileSync(COOKIE_FILE, "utf8");
+        } catch (err) {
+            throw new Error(err.code === "ENOENT"
+                ? "未设置 HUYA_COOKIES，且未找到本地 Cookie 文件。"
+                : "无法读取本地 Cookie 文件，请检查权限及文件配置。");
+        }
+        try {
+            raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+        } catch (_) {
+            // JSON 解析错误可能包含 Cookie 原文，不输出异常详情。
+            throw new Error("本地 Cookie 文件不是有效的 JSON。");
+        }
     }
-    if (!fs.existsSync(COOKIE_FILE)) {
-        throw new Error("未设置 HUYA_COOKIES，且未找到本地 Cookie 文件: " + COOKIE_FILE);
-    }
-    const stat = fs.statSync(COOKIE_FILE);
-    const raw = JSON.parse(fs.readFileSync(COOKIE_FILE, "utf8").replace(/^\uFEFF/, ""));
-    if (Array.isArray(raw)) {
-        return { nickname: process.env.HUYA_NICKNAME || "测试账号", cookies: normalizeCookies(raw), source: "file", mtime: stat.mtime };
+    const cookies = normalizeCookies(fromEnv ? env.HUYA_COOKIES : Array.isArray(raw) ? raw : raw && raw.cookies);
+    // 客户端使用第一个 yyuid，并按十进制整数发送。
+    const uid = cookies.find(c => c.name === "yyuid");
+    if (!uid || !/^\d+$/.test(uid.value.trim()) || !/[1-9]/.test(uid.value)) {
+        throw new Error("Cookie 配置中缺少有效的 yyuid，未发起登录。");
     }
     return {
-        nickname: process.env.HUYA_NICKNAME || raw.nickname || "测试账号",
-        cookies: normalizeCookies(raw.cookies),
-        source: "file",
-        mtime: stat.mtime
+        cookies,
+        nickname: env.HUYA_NICKNAME || (raw && raw.nickname) || defaultNickname,
+        roomId: env.HUYA_ROOM_ID || "19021165",
+        source: fromEnv ? "env" : "file"
     };
 }
 
-let config;
-try {
-    config = loadConfig();
-} catch (e) {
-    console.error("[cookie-check] 读取 Cookie 失败:", e.message);
-    process.exit(2);
+function probeCookie(config, timeoutMs, createSender = (...args) => new (require("./client/sendClient"))(...args)) {
+    return new Promise(resolve => {
+        let sender;
+        let finished = false;
+        const timer = setTimeout(() => finish(EXIT.TEMPORARY, "登录校验超时，无法确认 Cookie 是否有效。"), timeoutMs);
+        function finish(code, message) {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            try { if (sender) sender.exit(); } catch (_) {}
+            resolve({ code, message });
+        }
+
+        try {
+            sender = createSender("10002", config.roomId, config.nickname, config.cookies);
+            sender.once("loginSuccess", () => finish(EXIT.OK, "登录成功：发送端登录校验通过。"));
+            // 客户端仅在解码出非零 VerifyCookieRsp.iValidate 后发出 loginFail。
+            sender.once("loginFail", () => finish(EXIT.REJECTED, "虎牙服务端明确拒绝了 Cookie 登录校验。"));
+            sender.once("close", () => finish(EXIT.TEMPORARY, "连接在登录结果返回前关闭，无法确认 Cookie 是否有效。"));
+            sender.on("error", () => finish(EXIT.TEMPORARY, "连接或协议处理失败，无法确认 Cookie 是否有效。"));
+        } catch (_) {
+            finish(EXIT.TEMPORARY, "发送端初始化失败，无法确认 Cookie 是否有效。");
+        }
+    });
 }
 
-if (!config.cookies.some(c => c.name === "yyuid" && String(c.value).trim() !== "")) {
-    console.error("[cookie-check] Cookie 中缺少 yyuid，无法登录。");
-    process.exit(2);
+async function main() {
+    let config;
+    try {
+        config = loadConfig();
+    } catch (err) {
+        console.error("[cookie-check] 配置错误: " + err.message);
+        process.exitCode = EXIT.CONFIG;
+        return;
+    }
+    console.log("[cookie-check] Cookie 来源:", config.source, "条数:", config.cookies.length);
+    const { code, message } = await probeCookie(config, getCheckTimeout(process.env.COOKIE_CHECK_TIMEOUT_MS));
+    (code === EXIT.OK ? console.log : console.error)("[cookie-check] " + message);
+    // SDK 的关闭握手及房间查询可能仍有句柄，给日志短暂刷新时间后结束子进程。
+    setTimeout(() => process.exit(code), 150);
 }
 
-console.log("[cookie-check] 昵称:", config.nickname, "Cookie 条数:", config.cookies.length);
-if (config.source === "file" && config.mtime) {
-    console.log("[cookie-check] Cookie 文件最后修改时间:", config.mtime.toLocaleString("zh-CN", { hour12: false }));
-    console.log("[cookie-check] 注意：当前 Cookie 文件是 name=value 字符串，没有 Expires/Max-Age 字段，无法从文件预知过期时间。");
-} else if (config.source === "env") {
-    console.log("[cookie-check] Cookie 来自环境变量 HUYA_COOKIES，同样没有本地过期时间字段。");
-}
-
-const sender = new sendClient("10002", ROOM_ID, config.nickname, config.cookies);
-let finished = false;
-
-function finish(ok, message) {
-    if (finished) return;
-    finished = true;
-    if (ok) console.log("[cookie-check] " + message);
-    else console.error("[cookie-check] " + message);
-    try { sender.exit(); } catch (_) {}
-    setTimeout(() => process.exit(ok ? 0 : 1), 150);
-}
-
-sender.on("loginSuccess", () => {
-    finish(true, "登录成功：当前 Cookie 有效（发送端登录校验通过）。");
-});
-
-sender.on("loginFail", () => {
-    finish(false, "登录失败：Cookie 已失效/不完整，或当前协议不再兼容；请重新导出完整 Cookie。");
-});
-
-sender.on("error", err => {
-    console.error("[cookie-check] 连接/发送端错误:", err && err.message ? err.message : err);
-});
-
-setTimeout(() => {
-    finish(false, "登录校验超时（" + TIMEOUT_MS + "ms）：无法确认 Cookie 是否有效，请检查网络或稍后重试。");
-}, TIMEOUT_MS);
+if (require.main === module) main();
+module.exports = { EXIT, getCheckTimeout, loadConfig, probeCookie };

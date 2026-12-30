@@ -762,7 +762,7 @@ Taf.DataHelp = {
         throw Error("read int8 type mismatch, tag:" + t + ", get type:" + r.type)
     }
     ,
-    Taf.JceInputStream.prototype.readInt64 = function (t, e, i) {
+    Taf.JceInputStream.prototype.readInt64 = function (t, e, i, exact) {
         if (0 == this.skipToTag(t, e))
             return i;
         var r = this.readFrom();
@@ -776,9 +776,14 @@ Taf.DataHelp = {
             case Taf.DataHelp.EN_INT32:
                 return this.buf.readInt32();
             case Taf.DataHelp.EN_INT64:
+                if (exact) {
+                    const value = this.buf.vew.getBigInt64(this.buf.position);
+                    this.buf.position += 8;
+                    return value.toString();
+                }
                 return this.buf.readInt64()
         }
-        throw Error("read int64 type mismatch, tag:" + t + ", get type:" + h.type)
+        throw Error("read int64 type mismatch, tag:" + t + ", get type:" + r.type)
     }
     ,
     Taf.JceInputStream.prototype.readFloat = function (t, e, i) {
@@ -6375,7 +6380,7 @@ HUYA.WSMsgItem.prototype.writeTo = function(t) {
 HUYA.WSMsgItem.prototype.readFrom = function(t) {
     this.iUri = t.readInt64(0, false, this.iUri);
     this.sMsg = t.readBytes(1, false, this.sMsg);
-    this.lMsgId = t.readInt64(2, false, this.lMsgId)
+    this.lMsgId = t.readInt64(2, false, this.lMsgId, true)
 }
 ;
 HUYA.VipEnterBanner = function() {

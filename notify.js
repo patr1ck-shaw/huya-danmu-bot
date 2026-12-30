@@ -5,7 +5,9 @@ const https = require("https");
 
 const TELEGRAM_BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = String(process.env.TELEGRAM_CHAT_ID || "").trim();
-const TELEGRAM_TIMEOUT_MS = Math.max(1000, Number(process.env.TELEGRAM_TIMEOUT_MS) || 10000);
+const timeout = Number(process.env.TELEGRAM_TIMEOUT_MS);
+const TELEGRAM_TIMEOUT_MS = Number.isFinite(timeout) && timeout > 0
+    ? Math.min(2147483647, Math.max(1000, Math.floor(timeout))) : 10000;
 const ROOM_ID = process.env.HUYA_ROOM_ID || "19021165";
 
 function isConfigured() {
@@ -29,6 +31,14 @@ function sendTelegram(text) {
             text: String(text),
             disable_web_page_preview: true
         });
+        let deadline;
+        let finished = false;
+        function finish(result) {
+            if (finished) return;
+            finished = true;
+            clearTimeout(deadline);
+            resolve(result);
+        }
         const req = https.request({
             hostname: "api.telegram.org",
             path: "/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage",
@@ -36,8 +46,7 @@ function sendTelegram(text) {
             headers: {
                 "Content-Type": "application/json",
                 "Content-Length": Buffer.byteLength(payload)
-            },
-            timeout: TELEGRAM_TIMEOUT_MS
+            }
         }, res => {
             let body = "";
             res.setEncoding("utf8");
@@ -47,40 +56,46 @@ function sendTelegram(text) {
                 try { parsed = JSON.parse(body); } catch (_) {}
                 if (res.statusCode === 200 && parsed && parsed.ok) {
                     console.log("[notify] Telegram 通知已发送");
-                    resolve({ ok: true, skipped: false });
+                    finish({ ok: true, skipped: false });
                 } else {
                     const desc = parsed && parsed.description ? parsed.description : "HTTP " + res.statusCode;
                     console.error("[notify] Telegram 发送失败:", redact(desc));
-                    resolve({ ok: false, skipped: false, error: desc });
+                    finish({ ok: false, skipped: false, error: redact(desc) });
                 }
             });
+            res.on("error", fail);
         });
 
-        req.on("timeout", () => {
-            req.destroy(new Error("Telegram 请求超时"));
-        });
-        req.on("error", err => {
-            console.error("[notify] Telegram 请求错误:", redact(err && err.message ? err.message : err));
-            resolve({ ok: false, skipped: false, error: err && err.message ? err.message : String(err) });
-        });
-        req.write(payload);
-        req.end();
+        function fail(err) {
+            if (finished) return;
+            const message = redact(err && err.message ? err.message : err);
+            console.error("[notify] Telegram 请求错误:", message);
+            finish({ ok: false, skipped: false, error: message });
+        }
+        req.on("error", fail);
+        deadline = setTimeout(() => {
+            const err = new Error("Telegram 请求超时");
+            fail(err);
+            req.destroy(err);
+        }, TELEGRAM_TIMEOUT_MS);
+        req.end(payload);
     });
 }
 
+function formatCheckAlert(title, reason, advice) {
+    return ["⚠️ 虎牙 Bot " + title, "房间: " + ROOM_ID, "时间: " + new Date().toISOString(),
+        "原因: " + reason, advice].join("\n");
+}
+
 function sendCookieAlert(reason) {
-    const now = new Date().toLocaleString("zh-CN", {
-        timeZone: process.env.TZ || "Asia/Shanghai",
-        hour12: false
-    });
-    const text = [
-        "⚠️ 虎牙 Bot Cookie 登录校验失败",
-        "房间: " + ROOM_ID,
-        "时间: " + now,
-        "原因: " + String(reason),
-        "请更新 .env 中的 HUYA_COOKIES 后重新创建容器。"
-    ].join("\n");
-    return sendTelegram(text);
+    return sendTelegram(formatCheckAlert("Cookie 登录被拒绝", reason,
+        "请重新导出有效 Cookie，更新当前使用的 Cookie 配置（HUYA_COOKIES 或本地 Cookie 文件）。"));
+}
+
+function sendCheckAlert(kind, reason) {
+    const configError = kind === "config";
+    return sendTelegram(formatCheckAlert(configError ? "Cookie 检测配置错误" : "Cookie 检测连续异常", reason,
+        configError ? "请检查本地配置和文件权限。" : "请检查网络、虎牙接口和看门狗日志；目前无法确认 Cookie 是否有效。"));
 }
 
 if (require.main === module) {
@@ -93,4 +108,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { sendTelegram, sendCookieAlert, isConfigured };
+module.exports = { sendTelegram, sendCookieAlert, sendCheckAlert, isConfigured };

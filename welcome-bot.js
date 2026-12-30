@@ -1,6 +1,6 @@
 // 贵族欢迎 + 高价值礼物感谢入口：进场只欢迎公爵及以上贵族（默认 nl >= 4），
 // 送礼按本次礼物总价值 >= 66 元感谢；同一用户同一礼物默认 15 秒内最多感谢一次；
-// 连击按支付单合并，静默 5 秒后按最终数量感谢一次；不按礼物类型排除。
+// 连击按同用户同礼物合并，静默 5 秒后按最终数量感谢一次；不按礼物类型排除。
 // 用法：node welcome-bot.js [房间号]
 // 可选环境变量：
 //   HUYA_COOKIES / HUYA_NICKNAME / HUYA_ROOM_ID
@@ -8,29 +8,23 @@
 //   WELCOME_DEDUPE_WINDOW_MS  同一 UID 去重窗口，默认 300000（5 分钟）
 //   WELCOME_MIN_SEND_INTERVAL_MS  两条弹幕最小间隔，默认 3000 毫秒
 //   WELCOME_MAX_QUEUE  等待队列上限，默认 20
+//   GIFT_THANK_ENABLED 礼物感谢开关，默认 1；设为 0 只欢迎进场、不感谢礼物
 //   GIFT_THANK_MIN_TOTAL  礼物感谢的最低总价值（元），默认 66；按 price_total 计算，包含等于
 //   GIFT_DEDUPE_WINDOW_MS  同一礼物事件去重窗口，默认 5000 毫秒
 //   GIFT_THANK_COOLDOWN_MS  同一用户同一礼物的感谢冷却，默认 15000 毫秒；只防连击刷屏，超过冷却的独立送礼会再感谢
-//   GIFT_COMBO_WINDOW_MS  同一支付单(连击)合并感谢的静默窗口，默认 5000 毫秒；连击结束后按最终数量感谢一次
+//   GIFT_COMBO_WINDOW_MS  同一用户同一礼物合并感谢的静默窗口，默认 5000 毫秒；连击结束后按最终数量感谢一次
 //   WELCOME_RUN_SECONDS  运行多少秒后自动退出；默认 0 表示一直运行
 //   WELCOME_SKIP_SELF  设为 1 时跳过机器人账号自己的进场；默认 0，方便用同一账号测试
 //   WELCOME_DEBUG_GIFTS  设为 1 时打印每条收到的礼物事件，方便排查为什么没触发感谢
 //   WELCOME_BLACKLIST  欢迎黑名单，逗号分隔；昵称包含任一关键词就跳过；默认：爵,贵族,九戒,退网,对味
 // 欢迎黑名单由 WELCOME_BLACKLIST 控制；nl_name 只用于显示，不参与过滤。
 // 判定与去重逻辑在 lib/gate.js（可单测），本文件只负责连线和发送。
-const fs = require("fs");
-const path = require("path");
+const { loadConfig } = require("./cookie-check");
 const receiveClient = require("./client/receiveClient");
 const sendClient = require("./client/sendClient");
-const { WelcomeGate, cleanText, formatMoney, positiveInt, nonNegativeInt } = require("./lib/gate");
+const { WelcomeGate, cleanText, formatMoney, positiveInt, nonNegativeInt, nonNegativeNumber, giftThankEnabled } = require("./lib/gate");
 
 const ROOM_ID = process.argv[2] || process.env.HUYA_ROOM_ID || "19021165";
-const COOKIE_FILE = path.join(__dirname, "huya-cookie.local.json");
-
-function positiveNumber(value, fallback) {
-    const n = Number(value);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
-}
 
 function parseBlacklist(value) {
     // 未设置时使用原来的默认关键词；显式设为空字符串表示禁用欢迎黑名单。
@@ -42,7 +36,8 @@ const DEDUPE_WINDOW_MS = positiveInt(process.env.WELCOME_DEDUPE_WINDOW_MS, 5 * 6
 const MIN_NOBLE_LEVEL = positiveInt(process.env.WELCOME_MIN_NOBLE_LEVEL, 4);
 const MIN_SEND_INTERVAL_MS = positiveInt(process.env.WELCOME_MIN_SEND_INTERVAL_MS, 3000);
 const MAX_QUEUE = positiveInt(process.env.WELCOME_MAX_QUEUE, 20);
-const GIFT_THANK_MIN_TOTAL = positiveNumber(process.env.GIFT_THANK_MIN_TOTAL, 66);
+const GIFT_THANK_ENABLED = giftThankEnabled(process.env.GIFT_THANK_ENABLED); // 默认开启，设 0 关闭礼物感谢
+const GIFT_THANK_MIN_TOTAL = nonNegativeNumber(process.env.GIFT_THANK_MIN_TOTAL, 66);
 const GIFT_DEDUPE_WINDOW_MS = positiveInt(process.env.GIFT_DEDUPE_WINDOW_MS, 5000);
 // 冷却允许写 0 表示关闭：显式 0 不再被回退成默认值。
 const GIFT_THANK_COOLDOWN_MS = nonNegativeInt(process.env.GIFT_THANK_COOLDOWN_MS, 15000);
@@ -53,34 +48,11 @@ const SKIP_SELF = process.env.WELCOME_SKIP_SELF === "1";
 const DEBUG_GIFTS = process.env.WELCOME_DEBUG_GIFTS === "1";
 const WELCOME_BLACKLIST = parseBlacklist(process.env.WELCOME_BLACKLIST);
 
-function parseCookieString(str) {
-    return String(str).split(";").map(part => part.trim()).filter(Boolean).map(part => {
-        const idx = part.indexOf("=");
-        if (idx <= 0) return null;
-        return { name: part.slice(0, idx).trim(), value: part.slice(idx + 1).trim() };
-    }).filter(Boolean);
-}
-
-function loadConfig() {
-    // 优先级：环境变量 HUYA_COOKIES > 本地 huya-cookie.local.json
-    let cookies = [];
-    let nickname = process.env.HUYA_NICKNAME || "";
-    if (process.env.HUYA_COOKIES) {
-        cookies = parseCookieString(process.env.HUYA_COOKIES);
-    } else if (fs.existsSync(COOKIE_FILE)) {
-        const raw = JSON.parse(fs.readFileSync(COOKIE_FILE, "utf8"));
-        if (typeof raw.cookies === "string") cookies = parseCookieString(raw.cookies);
-        else if (Array.isArray(raw.cookies)) cookies = raw.cookies;
-        if (!nickname && raw.nickname) nickname = raw.nickname;
-    }
-    return { cookies, nickname };
-}
-
-const config = loadConfig();
-if (!config.nickname) config.nickname = "机器人";
-
-if (config.cookies.length === 0 || !config.cookies.some(c => c.name === "yyuid")) {
-    console.error("Cookie 配置中缺少 yyuid，未发起登录。请填入完整的虎牙 Cookie。");
+let config;
+try {
+    config = loadConfig(process.env, undefined, "机器人");
+} catch (err) {
+    console.error('[欢迎机器人] Cookie 配置错误: ' + err.message);
     process.exit(2);
 }
 
@@ -93,7 +65,7 @@ const SELF_YYUID = getCookieValue("yyuid");
 
 console.log("[欢迎机器人] 启动；房间:", ROOM_ID, "昵称:", config.nickname, "Cookie 条数:", config.cookies.length);
 console.log("[欢迎机器人] 仅欢迎贵族等级 >= ", MIN_NOBLE_LEVEL, "（默认 4 = 公爵及以上）");
-console.log("[欢迎机器人] 礼物感谢阈值: price_total >= " + GIFT_THANK_MIN_TOTAL + " 元；不按礼物类型排除");
+console.log("[欢迎机器人] 礼物感谢:", GIFT_THANK_ENABLED ? "开启" : "关闭", GIFT_THANK_ENABLED ? "阈值: price_total >= " + GIFT_THANK_MIN_TOTAL + " 元" : "关闭时仍正常欢迎进场");
 console.log("[欢迎机器人] 进场去重窗口(ms):", DEDUPE_WINDOW_MS, "礼物事件去重窗口(ms):", GIFT_DEDUPE_WINDOW_MS,
     "同用户同礼物感谢冷却(ms):", GIFT_THANK_COOLDOWN_MS, "连击合并窗口(ms):", GIFT_COMBO_WINDOW_MS,
     "最小发送间隔(ms):", MIN_SEND_INTERVAL_MS, "队列上限:", MAX_QUEUE);
@@ -120,7 +92,8 @@ const gate = new WelcomeGate({
     selfUid: SELF_YYUID,
     debug: DEBUG_GIFTS,
     isSenderReady: () => sender.isLogin === true,
-    onQueue: () => pumpQueue()
+    onQueue: () => pumpQueue(),
+    onGiftSettled: handleGiftSettled
 });
 
 const stats = gate.stats;
@@ -203,24 +176,55 @@ function handleEnter(msg) {
 }
 
 function handleGift(msg) {
-    if (DEBUG_GIFTS) {
-        console.log("[欢迎机器人] 收到礼物事件:", cleanText(msg.nn, 20), "uid=" + msg.uid,
-            "gift=" + cleanText(msg.gift_name, 20) + "(gfid=" + msg.gfid + ")",
-            "count=" + msg.gfcnt, "price_total=" + formatMoney(msg.price_total),
-            "pay_id=" + (msg.pay_id || "-"), "id=" + msg.id);
+    if (!GIFT_THANK_ENABLED) {
+        stats.giftEvents += 1;
+        stats.giftDisabledSkipped = (stats.giftDisabledSkipped || 0) + 1;
+        if (DEBUG_GIFTS) console.log("[礼物感谢] 开关关闭，跳过礼物感谢 uid=" + msg.uid + " gift=" + msg.gift_name);
+        return;
     }
-
+    // 连击期间不逐条打印：虎牙长按连送一次能推送几百条事件，
+    // 每条都打会把日志刷爆。真正的信息量在 settleGiftCombo 的结算汇总里。
+    // WELCOME_DEBUG_GIFTS=1 时才保留逐条明细，用于排查“为什么没触发”。
     const res = gate.handleGift(msg);
     if (!res) return;
     if (res.action === "combo") {
-        if (DEBUG_GIFTS) console.log("[欢迎机器人] 连击更新:", cleanText(msg.nn, 20), "count=" + msg.gfcnt);
-    } else if (res.action === "notLoggedIn") {
-        console.log("[欢迎机器人] 发送端尚未登录，跳过礼物感谢:", cleanText(msg.nn, 20), "uid=" + msg.uid);
-    } else if (res.action === "queueFull") {
-        console.log("[欢迎机器人] 队列已满，丢弃礼物感谢:", cleanText(msg.nn, 20), "uid=" + msg.uid);
-    } else if (res.action === "giftQueued") {
-        console.log("[欢迎机器人] 礼物感谢入队:", res.item.text, "| " + res.item.detail);
+        if (DEBUG_GIFTS) {
+            console.log("[欢迎机器人] 连击累积:", cleanText(msg.nn, 20),
+                "gift=" + cleanText(msg.gift_name, 20), "累计 ×" + res.count,
+                "金额=" + formatMoney(res.amount));
+        }
     }
+}
+
+function handleGiftSettled(res) {
+    if (res.action === "notLoggedIn") {
+        logGiftSummary("仅记录", res.summary, "发送端未登录，跳过礼物感谢");
+    } else if (res.action === "queueFull") {
+        logGiftSummary("丢弃", res.summary, "队列已满");
+    } else if (res.action === "duplicate") {
+        logGiftSummary("去重跳过", res.summary);
+    } else if (res.action === "cooldown") {
+        logGiftSummary("冷却跳过", res.summary);
+    } else if (res.action === "belowThreshold") {
+        if (DEBUG_GIFTS) logGiftSummary("未达门槛", res.summary);
+    } else if (res.action === "giftQueued") {
+        logGiftSummary("入队", res.summary);
+    }
+}
+
+// 一条连击结算只打一行：合并了多少条事件、最终数量和金额都在这里。
+function logGiftSummary(label, summary, reason) {
+    if (!summary) return;
+    const parts = [
+        "[欢迎机器人] 连击结算(" + label + "):",
+        summary.nickname || ("uid=" + summary.uid),
+        summary.giftName || "礼物",
+        "×" + summary.count,
+        "合计 " + formatMoney(summary.amount) + " 元",
+        "合并 " + summary.merged + " 条事件"
+    ];
+    if (reason) parts.push("| " + reason);
+    console.log(parts.join(" "));
 }
 
 receive.on("message", msg => {

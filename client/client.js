@@ -4,19 +4,21 @@ const events = require('events');
 const to_arraybuffer = require('to-arraybuffer');
 const { Taf, TafMx, HUYA, List } = require('../util/lib');
 const log = require('../util/log4jsUtil');
+const { collectRows, isKnownPrice, mergeCatalog } = require('../lib/gift-catalog');
 const timeout = 300 * 1000;
 const ping_interval = 30 * 1000;
 const heartbeat_interval = 60 * 1000;
 const fresh_gift_interval = 5 * 60 * 1000;
 
-// 单次 getPropsList 只能看到一部分礼物：MIRROR 列表少 AI 礼物，
-// HUYAAPP 列表少个别旧礼物，PC 列表又是另一组，合并后才是完整目录。
+// 单个模板只覆盖部分礼物。冲突字段按此顺序选择：MIRROR > HUYAAPP > PC。
 const GIFT_LIST_TEMPLATES = [
     HUYA.EClientTemplateType.TPL_MIRROR,
     HUYA.EClientTemplateType.TPL_HUYAAPP,
     HUYA.EClientTemplateType.TPL_PC
 ];
 const GIFT_LIST_RESPONSE_TIMEOUT_MS = 5000;
+const GIFT_LIST_RETRY_INTERVAL_MS = 60 * 1000;
+const MAX_PENDING_GIFT_MSGS = 200;
 
 // 虎牙礼物目录里这些“开通/续费守护”项的价格是 0.1 元占位，
 // 实际购买价按下面覆盖，避免高价值礼物因为目录价错误而不触发感谢。
@@ -55,11 +57,11 @@ class client extends events{
         this.clientName = "";
         this.cookies = "";
         this._client = null;
-        this._gift_info = {};
-        this._gift_list_loaded = false;
-        this._gift_list_pending = 0;
-        this._gift_list_fallback_timer = null;
+        this._gift_info = Object.create(null);
+        this._gift_list_batch = null;
+        this._gift_request_id = 0;
         this._pending_gift_msgs = [];
+        this._pending_gift_timer = null;
         this._unknown_gift_log_at = new Map();
         this._itemParseWarnAt = new Map();
         this.startTime = Date.now();
@@ -193,9 +195,9 @@ class client extends events{
             this.emit('message', msg_obj)
         });
         //送礼
-        this._emitter.on("6501", msg => {
-            // 礼物元数据可能还没加载完成，先缓存，等 getPropsList 回来再处理，避免启动瞬间漏掉高价值礼物。
-            this._handle_gift_msg(msg);
+        this._emitter.on("6501", (msg, frameId) => {
+            // 礼物元数据可能还没加载完成，先缓存，等 getPropsList 回来再处理。
+            this._handle_gift_msg(msg, frameId);
         });
         //贵族进场
         this._emitter.on("6110", msg => {
@@ -252,35 +254,6 @@ class client extends events{
             }
             this.bar_list = msg.vVipBarItem.value;
         });
-        this._emitter.on("getPropsList", msg => {
-            msg.vPropsItemList.value.forEach(item => {
-                let icon = "";
-                let name = item.sPropsName;
-                try{
-                    icon = item.vPropsIdentity.value[0].sPropsWeb.split("&")[0];
-                }catch (e) {
-                }
-                try{
-                    name = item.vPropView.value[0].name;
-                }catch (e) {
-                }
-                const override = GIFT_PRICE_OVERRIDES[item.iPropsId + ''];
-                this._gift_info[item.iPropsId + ''] = {
-                    name: name,
-                    price: override == null ? item.iPropsYb / 100 : override,
-                    icon: icon
-                }
-            });
-            this._gift_list_pending = Math.max(0, this._gift_list_pending - 1);
-            if (this._gift_list_pending === 0) {
-                this._gift_list_loaded = true;
-                if (this._gift_list_fallback_timer) {
-                    clearTimeout(this._gift_list_fallback_timer);
-                    this._gift_list_fallback_timer = null;
-                }
-                this._flush_pending_gift_msgs();
-            }
-        });
         this._emitter.on("sendMessage", msg => {
         });
         this._emitter.on("getSequence", msg => {
@@ -291,7 +264,7 @@ class client extends events{
         });
     }
 
-    _build_gift_msg(msg, gift) {
+    _build_gift_msg(msg, gift, frameId) {
         let nl = 0;
         if (msg.vDecorationPrefix && msg.vDecorationPrefix.value) {
             for (let item of msg.vDecorationPrefix.value) {
@@ -302,10 +275,11 @@ class client extends events{
                 }
             }
         }
-        let id = md5(JSON.stringify(msg));
+        const frameKey = String(frameId ?? '');
+        const id = /^[1-9]\d*$/.test(frameKey) ? 'ws:' + frameKey : md5(JSON.stringify(msg));
         // 连击进度：虎牙会在连击过程中推送“本组累计数量”（如 10→20→30），
         // 这类中间消息不能被当成多笔独立送礼反复感谢。
-        // pay_id 用于识别协议级重放，group_key/group_total 用于识别连击增量。
+        // 帧 ID 用于事件去重；支付单用于区分累计流。
         const payId = typeof msg.strPayId === 'string' ? msg.strPayId.trim() : '';
         const groupTotal = Number(msg.iItemCountByGroup) || 0;
         // 连击增量消息会重复同一份 strPayId，也可能逐步增加 iItemCountByGroup；
@@ -334,8 +308,8 @@ class client extends events{
         };
     }
 
-    _emit_gift_msg(msg, gift) {
-        this.emit('message', this._build_gift_msg(msg, gift));
+    _emit_gift_msg(msg, gift, frameId) {
+        this.emit('message', this._build_gift_msg(msg, gift, frameId));
     }
 
     _resolve_gift(msg) {
@@ -356,37 +330,17 @@ class client extends events{
             }
         }
 
-        if (catalogGift) {
-            // 普通礼物保持目录名；AI 礼物已在上面优先使用广播中的作品名。
-            return {
-                name: catalogGift.name,
-                price: catalogGift.price,
-                icon: catalogGift.icon
-            };
-        }
-
-        // 目录里没有、但有手工价格覆盖的礼物，使用消息自带的名称。
-        if (GIFT_PRICE_OVERRIDES[gfid] != null) {
-            return {
-                name: messageName || ("礼物" + gfid),
-                price: GIFT_PRICE_OVERRIDES[gfid],
-                icon: null
-            };
-        }
-        // 兜底：目录未收录但广播带了作品名时，按 0 价放行。
-        // 0 价礼物会在 gate 里走 belowThreshold，只计入统计，不会误发感谢；
-        // 这样至少不会让礼物事件凭空消失，便于后续补全目录。
-        if (messageName) {
-            return {
-                name: messageName,
-                price: 0,
-                icon: null
-            };
-        }
-        return null;
+        // 普通礼物优先取目录名称，守护等已知价格覆盖目录占位价。
+        const price = GIFT_PRICE_OVERRIDES[gfid] ?? catalogGift?.price;
+        if (!isKnownPrice(price)) return null;
+        return {
+            name: catalogGift?.name || messageName || ("礼物" + gfid),
+            price,
+            icon: catalogGift?.icon || null
+        };
     }
 
-    _handle_gift_msg(msg) {
+    _handle_gift_msg(msg, frameId) {
         // 300xxxxx 是 AI 每日作品事件，不携带价格，不能单独生成感谢。
         // 价格和数量只从 30273/30281/30283/30285 基础档位事件读取，
         // 因而无论两类事件谁先到，都不会重复计费或触发两次感谢。
@@ -399,17 +353,23 @@ class client extends events{
         }
 
         const gift = this._resolve_gift(msg);
-        if (!gift) {
-            // 只在首次礼物目录尚未加载时短暂缓存；目录已经加载后仍不认识的，
-            // 说明它不在当前礼物目录里，不再占用待处理队列。
-            if (!this._gift_list_loaded && this._pending_gift_msgs.length < 200) {
-                this._pending_gift_msgs.push(msg);
-            } else {
-                this._log_unknown_gift(msg);
-            }
+        if (gift) {
+            this._emit_gift_msg(msg, gift, frameId);
             return;
         }
-        this._emit_gift_msg(msg, gift);
+        // 名称不代表已知价格；不发 0 价给感谢 gate。每条最多等 5 秒，队列最多 200 条。
+        if (this._pending_gift_msgs.length >= MAX_PENDING_GIFT_MSGS) {
+            this._log_unknown_gift(msg);
+            return;
+        }
+        const now = Date.now();
+        this._pending_gift_msgs.push({ msg, frameId, expiresAt: now + GIFT_LIST_RESPONSE_TIMEOUT_MS });
+        // 允许新礼物触发提前查询，但每分钟至多一次，不让未知消息造成持续刷新。
+        if (this._client?.readyState === ws.OPEN &&
+            now - (this._gift_list_started_at ?? -Infinity) >= GIFT_LIST_RETRY_INTERVAL_MS) {
+            this._get_gift_list(now);
+        }
+        this._schedule_pending_gift_flush();
     }
 
     _log_unknown_gift(msg) {
@@ -421,39 +381,92 @@ class client extends events{
         log.error("不识别的礼物 gfid=" + gfid + " name=" + (msg.sPropsName || "?") + " count=" + msg.iItemCount + " room=" + this.room_id);
     }
 
-    _flush_pending_gift_msgs() {
-        if (!this._pending_gift_msgs.length) return;
-        let pending = this._pending_gift_msgs.splice(0, this._pending_gift_msgs.length);
-        for (let msg of pending) {
-            let gift = this._resolve_gift(msg);
-            if (gift) {
-                this._emit_gift_msg(msg, gift);
+    _schedule_pending_gift_flush() {
+        if (this._pending_gift_timer || !this._pending_gift_msgs.length) return;
+        const delay = Math.max(0, this._pending_gift_msgs[0].expiresAt - Date.now());
+        this._pending_gift_timer = setTimeout(() => this._flush_pending_gift_msgs(), delay);
+        this._pending_gift_timer.unref?.();
+    }
+
+    _flush_pending_gift_msgs(now = Date.now()) {
+        clearTimeout(this._pending_gift_timer);
+        this._pending_gift_timer = null;
+        // 若两个计时器在同一时刻到期，先提交目录快照，再尝试解出等待中的礼物。
+        const batch = this._gift_list_batch;
+        if (batch && now >= batch.expiresAt) {
+            this._publish_gift_list(batch);
+            return;
+        }
+        const pending = this._pending_gift_msgs.splice(0);
+        for (const entry of pending) {
+            const { msg, frameId, expiresAt } = entry;
+            const gift = this._resolve_gift(msg);
+            if (gift && now <= expiresAt) {
+                this._emit_gift_msg(msg, gift, frameId);
+            } else if (now < expiresAt) {
+                this._pending_gift_msgs.push(entry);
             } else {
                 this._log_unknown_gift(msg);
             }
         }
+        this._schedule_pending_gift_flush();
     }
 
-    _get_gift_list() {
-        this._gift_list_pending = GIFT_LIST_TEMPLATES.length;
-        if (this._gift_list_fallback_timer) {
-            clearTimeout(this._gift_list_fallback_timer);
-            this._gift_list_fallback_timer = null;
+    _publish_gift_list(batch) {
+        if (this._gift_list_batch !== batch) return;
+        clearTimeout(batch.timer);
+        this._gift_list_batch = null;
+        const ranked = GIFT_LIST_TEMPLATES.map(template => batch.replies.get(template) || new Map());
+        if (batch.replies.size || batch.anonymous.size) {
+            this._gift_info = mergeCatalog(this._gift_info, ranked, batch.anonymous);
         }
+        this._flush_pending_gift_msgs(Math.min(Date.now(), batch.expiresAt));
+    }
+
+    _receive_gift_list(msg, requestId) {
+        const batch = this._gift_list_batch;
+        const items = msg?.vPropsItemList?.value;
+        if (!batch || !Array.isArray(items)) return;
+        if (Date.now() >= batch.expiresAt) {
+            this._publish_gift_list(batch);
+            return;
+        }
+        if (requestId === 0) {
+            // 尚未验证线上是否回显 ID。旧网关若回 0，不能判断模板或辨别跨批迟到；
+            // 仅作为本窗口的低优先级补缺数据，既不覆盖缓存，也不计入完成度。
+            collectRows(batch.anonymous, items);
+            return;
+        }
+        const template = batch.requests.get(requestId);
+        if (template === undefined || batch.replies.has(template)) return;
+        const rows = new Map();
+        collectRows(rows, items);
+        batch.replies.set(template, rows);
+        if (batch.replies.size === GIFT_LIST_TEMPLATES.length) this._publish_gift_list(batch);
+    }
+
+    _get_gift_list(now = Date.now()) {
+        if (this._gift_list_batch) return;
+        this._gift_list_started_at = now;
+        const batch = {
+            requests: new Map(),
+            replies: new Map(),
+            anonymous: new Map(),
+            expiresAt: now + GIFT_LIST_RESPONSE_TIMEOUT_MS
+        };
+        this._gift_list_batch = batch;
+        batch.timer = setTimeout(() => this._publish_gift_list(batch), GIFT_LIST_RESPONSE_TIMEOUT_MS);
+        batch.timer.unref?.();
         for (const templateType of GIFT_LIST_TEMPLATES) {
-            let prop_req = new HUYA.GetPropsListReq();
+            // Taf.Wup 的无参 setRequestId 不会生成可用的全局序列；显式设置正的 Int32。
+            this._gift_request_id = this._gift_request_id % 0x7fffffff + 1;
+            batch.requests.set(this._gift_request_id, templateType);
+            const prop_req = new HUYA.GetPropsListReq();
             prop_req.tUserId = this._main_user_id;
             prop_req.iTemplateType = templateType;
             prop_req.lPresenterUid = (this._info && this._info.yyuid) || 0;
-            this._send_wup("PropsUIServer", "getPropsList", prop_req);
+            this._send_wup("PropsUIServer", "getPropsList", prop_req, this._gift_request_id);
         }
-        this._gift_list_fallback_timer = setTimeout(() => {
-            this._gift_list_fallback_timer = null;
-            if (this._gift_list_loaded) return;
-            this._gift_list_loaded = true;
-            this._flush_pending_gift_msgs();
-        }, GIFT_LIST_RESPONSE_TIMEOUT_MS);
-        if (this._gift_list_fallback_timer.unref) this._gift_list_fallback_timer.unref();
     }
 
     _get_chat_list() {
@@ -565,9 +578,15 @@ class client extends events{
                             if (process.env.HUYA_DEBUG) console.log('[debug] 空 wup 响应:', wup.sFuncName)
                             break
                         }
+                        const isGiftList = wup.sFuncName === 'getPropsList';
+                        if (isGiftList && wup.getVersion() === 3 && !wup.newdata.get('tRsp')) break;
                         let map = new mapCls()
                         wup.readStruct('tRsp', map, mapCls)
-                        this._emitter.emit(wup.sFuncName, map)
+                        if (isGiftList) {
+                            this._receive_gift_list(map, wup.getRequestId());
+                        } else {
+                            this._emitter.emit(wup.sFuncName, map)
+                        }
                     }catch (e) {
                         log.error("返回方法处理异常", e)
                     }
@@ -595,7 +614,7 @@ class client extends events{
                                 let itemStream = new Taf.JceInputStream(item.sMsg.buffer);
                                 let map = new (TafMx.UriMapping[item.iUri])();
                                 map.readFrom(itemStream);
-                                this._emitter.emit(item.iUri, map);
+                                this._emitter.emit(item.iUri, map, item.lMsgId);
                             } catch (e) {
                                 // 一条消息解析失败（如 6220 榜单结构变化）不能中断同一包里的礼物/进场消息。
                                 const now = Date.now();
@@ -655,11 +674,12 @@ class client extends events{
         this._send_wup("onlineui", "OnUserHeartBeat", heart_beat_req)
     }
 
-    _send_wup(action, callback, req) {
+    _send_wup(action, callback, req, requestId) {
         try {
             let wup = new Taf.Wup()
             wup.setServant(action)
             wup.setFunc(callback)
+            if (requestId !== undefined) wup.setRequestId(requestId)
             wup.writeStruct("tReq", req)
             let command = new HUYA.WebSocketCommand()
             command.iCmdType = HUYA.EWebSocketCommandType.EWSCmd_WupReq
@@ -681,6 +701,12 @@ class client extends events{
         clearInterval(this._ping_timer)
         clearInterval(this._heartbeat_timer)
         clearInterval(this._fresh_gift_list_timer)
+        clearTimeout(this._gift_list_batch?.timer)
+        this._gift_list_batch = null
+        this._gift_list_started_at = null
+        clearTimeout(this._pending_gift_timer)
+        this._pending_gift_timer = null
+        this._pending_gift_msgs.length = 0
         this._client && this._client.terminate()
     }
 
