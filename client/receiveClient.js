@@ -10,8 +10,8 @@ class receiveClient extends client{
         this.clientName = "接收线程";
         this.url = 'wss://cdnws.api.huya.com';
         this.isLogin = true;
-        this.start().then(() => {
-            log.info(this.getInfo()+"创建成功");
+        this.start().then(started => {
+            if (started) log.info(this.getInfo()+"WebSocket 连接已发起");
         }, err => {
             log.info(this.getInfo()+"异常退出", err);
             this.exit();

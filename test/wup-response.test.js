@@ -28,8 +28,16 @@ test('WupRsp 分支：未登记的方法名不会直接 new 出来', () => {
 test('WupRsp 分支：空 newdata 时跳过，不触发 readStruct 抛错', () => {
     assert.match(
         clientSource,
-        /if \(!wup\.newdata \|\| wup\.newdata\.size === 0\)/,
-        '空返回体必须先跳过'
+        /const responseSize = typeof wup\.newdata\?\.size === 'function'[\s\S]*?responseSize === 0/,
+        'Taf.Map 的 size 必须按方法调用'
+    );
+});
+
+test('WupRsp 分支：缺少 tRsp 的 ACK 响应直接跳过', () => {
+    assert.match(
+        clientSource,
+        /if \(!wup\.newdata\.get\('tRsp'\)\)/,
+        '缺少 tRsp 时不能调用 readStruct'
     );
 });
 

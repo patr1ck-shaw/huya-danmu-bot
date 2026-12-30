@@ -1,5 +1,7 @@
 // 单一容器入口：监督机器人和 Cookie 看门狗，各自独立退避。
 const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { performance } = require("perf_hooks");
 
@@ -104,7 +106,45 @@ function createSupervisor({ specs, spawnChild, baseMs, maxMs, stableMs, onStop,
     };
 }
 
+function createHeartbeat({
+    file = process.env.HUYA_HEARTBEAT_FILE || path.join(os.tmpdir(), "huya-bot", "heartbeat"),
+    intervalMs = ms(process.env.HUYA_HEARTBEAT_INTERVAL_MS, 15000),
+    now = () => Date.now(),
+    writeFile = fs.writeFileSync,
+    mkdir = fs.mkdirSync,
+    unlink = fs.unlinkSync,
+    log = console
+} = {}) {
+    let timer = null;
+    function beat() {
+        try {
+            mkdir(path.dirname(file), { recursive: true });
+            writeFile(file, JSON.stringify({ pid: process.pid, at: now(), revision: process.env.BUILD_REVISION || "unknown" }) + "\\n", { encoding: "utf8" });
+        } catch (err) {
+            log.error("[supervisor] 无法写入 heartbeat: " + (err?.message || err));
+        }
+    }
+    return {
+        start() {
+            if (timer !== null) return;
+            beat();
+            timer = setInterval(beat, intervalMs);
+            timer.unref?.();
+        },
+        stop() {
+            if (timer !== null) clearInterval(timer);
+            timer = null;
+            try { unlink(file); } catch (err) {
+                if (err?.code !== "ENOENT") log.error("[supervisor] 无法清理 heartbeat: " + (err?.message || err));
+            }
+        },
+        beat,
+        file
+    };
+}
+
 function main() {
+    const heartbeat = createHeartbeat();
     const baseMs = ms(process.env.SUPERVISOR_RESTART_DELAY_MS, 3000);
     const supervisor = createSupervisor({
         specs: [["welcome-bot", "welcome-bot.js"], ["cookie-watchdog", "cookie-watchdog.js"]],
@@ -112,12 +152,16 @@ function main() {
         baseMs,
         maxMs: Math.max(baseMs, ms(process.env.SUPERVISOR_RESTART_MAX_DELAY_MS, 60000)),
         stableMs: ms(process.env.SUPERVISOR_STABLE_UPTIME_MS, 60000),
-        onStop: code => process.exit(code)
+        onStop: code => {
+            heartbeat.stop();
+            process.exit(code);
+        }
     });
     process.on("SIGINT", () => supervisor.stop("SIGINT"));
     process.on("SIGTERM", () => supervisor.stop("SIGTERM"));
+    heartbeat.start();
     supervisor.start();
 }
 
 if (require.main === module) main();
-module.exports = { createSupervisor };
+module.exports = { createSupervisor, createHeartbeat };

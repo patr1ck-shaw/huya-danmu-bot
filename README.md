@@ -4,10 +4,8 @@
 
 - 贵族进场欢迎：默认 `nl >= 4`；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
 - 礼物感谢：同一用户、同一礼物在 5 秒静默窗口内合并，合计 `>= 66` 元时感谢。重复事件不计数；广播提供累计数量时按累计进度处理，未提供时按单次件数累加。超粉扭蛋、贵族水晶由礼物目录按 1 元/个识别。
-- 礼物价格：启动及每 5 分钟合并 `TPL_MIRROR`、`TPL_HUYAAPP`、`TPL_PC` 三个礼物目录；AI 基础档位 `30273/30281/30283/30285` 按固定档位价（52/131.4/520/1000 元）计费，礼物名称优先取 6501 广播包里的 `sPropsName`（即当天作品名），目录名仅作回退；每日变化的 `300xxxxx` 作品事件不单独计价，因此无论它与基础档位谁先到都不会重复感谢。守护开通/续费 6 项目录价为 0.1 元占位，代码内按真实价格覆盖。
-- Cookie 看门狗：每 30 分钟检查登录。明确被拒才提示换 Cookie；配置错误单独提示，网络或协议异常连续 3 次才告警。机器人意外退出后带抖动退避重启；机器人配置错误时保留看门狗，修正配置后重启服务。
-
-镜像：`ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`
+- 镜像发布：CI 生成并更新 `latest` 镜像，Docker Compose 默认拉取该镜像。
+- 运行状态：容器通过 supervisor heartbeat 做本地 liveness 检查，不会在 healthcheck 中发起网络登录请求；应用日志保存在 `huya-bot-logs` named volume。
 
 ## 使用
 
@@ -27,7 +25,7 @@ docker compose up -d
 docker compose ps
 ```
 
-`docker-compose.yml` 已写死镜像地址，不需要再配置 `GHCR_IMAGE`。
+`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。
 
 ### 2. 配置 `.env`
 

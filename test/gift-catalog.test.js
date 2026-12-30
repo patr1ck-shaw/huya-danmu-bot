@@ -194,6 +194,17 @@ test('关闭时取消目录批次和未知礼物队列', t => {
     assert.equal(unknown.length, 0);
 });
 
+test('没有服务端帧 ID 的相同 V1 礼物也保留为独立事件', () => {
+    const client = new Client();
+    const giftPacket = { iItemType: 123, iItemCount: 1, lSenderUid: 42, sSenderNick: '同一用户' };
+    const metadata = { name: '目录礼物', icon: '', price: 40 };
+    const first = client._build_gift_msg(giftPacket, metadata);
+    const second = client._build_gift_msg(giftPacket, metadata);
+    assert.match(first.id, /^local:/);
+    assert.match(second.id, /^local:/);
+    assert.notEqual(first.id, second.id);
+});
+
 test('相同礼物内容保留不同的 64 位广播帧 ID', t => {
     const { client, received } = fixture(t);
     client._gift_info[123] = { name: '目录礼物', price: 40 };

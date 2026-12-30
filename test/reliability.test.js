@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { EXIT, getCheckTimeout, loadConfig, probeCookie } = require("../cookie-check");
 const { classifyCheckExit, createWatchdog } = require("../cookie-watchdog");
-const { createSupervisor } = require("../start");
+const { createSupervisor, createHeartbeat } = require("../start");
+const { isHealthy } = require("../healthcheck");
 
 const log = { log() {}, error() {} };
 
@@ -110,6 +111,26 @@ function supervisorFixture(specs, { synchronousKill = false, spawnError = false 
         } });
     return { c, children, stops, supervisor };
 }
+
+test("heartbeat 立即写入并在停止时清理", () => {
+    assert.equal(isHealthy({ now: () => 10_000, maxAge: 90_000, stat: () => ({ mtimeMs: 9_999 }) }), true);
+    assert.equal(isHealthy({ now: () => 100_001, maxAge: 90_000, stat: () => ({ mtimeMs: 9_999 }) }), false);
+    assert.equal(isHealthy({ stat: () => { throw new Error("missing"); } }), false);
+    const files = new Map();
+    const heartbeat = createHeartbeat({
+        file: "/tmp/test/heartbeat",
+        intervalMs: 1000,
+        now: () => 1234,
+        mkdir: () => {},
+        writeFile: (file, content) => files.set(file, content),
+        unlink: file => files.delete(file),
+        log
+    });
+    heartbeat.start();
+    assert.match(files.get("/tmp/test/heartbeat"), /\"at\":1234/);
+    heartbeat.stop();
+    assert.equal(files.has("/tmp/test/heartbeat"), false);
+});
 
 test("spawn error 和 exit 只排期一次，退避有抖动和上限，稳定运行后复位", () => {
     const { c, children, supervisor, stops } = supervisorFixture([["bot", "bot.js"]]);

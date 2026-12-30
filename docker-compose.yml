@@ -7,8 +7,15 @@ services:
     stop_grace_period: 15s
     env_file:
       - .env
+    volumes:
+      - huya-bot-logs:/app/logs
+    mem_limit: 512m
+    cpus: 1.0
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  huya-bot-logs:

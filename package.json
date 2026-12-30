@@ -8,14 +8,16 @@
     "check-cookie": "node cookie-check.js",
     "watchdog": "node cookie-watchdog.js",
     "notify-test": "node notify.js --test",
-    "test": "node --test"
+    "test": "node --test",
+    "audit": "npm audit --omit=dev --audit-level=high"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "dependencies": {
-    "ws": "^8.18.0",
-    "md5": "^2.3.0",
-    "to-arraybuffer": "^1.0.1",
-    "request": "^2.88.2",
-    "request-promise": "^4.2.6",
-    "log4js": "^6.9.1"
+    "log4js": "6.9.1",
+    "md5": "2.3.0",
+    "to-arraybuffer": "1.0.1",
+    "ws": "8.23.4"
   }
 }

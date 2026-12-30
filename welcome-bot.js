@@ -142,7 +142,12 @@ function pumpQueue() {
         const item = queue.shift();
         const kindLabel = item.kind === "gift" ? "礼物感谢" : "欢迎";
         try {
-            sender.sendMsg(item.text);
+            if (!sender.sendMsg(item.text)) {
+                stats.sendErrors += 1;
+                console.error("[欢迎机器人] 连接未就绪，未提交" + kindLabel + ":", item.detail);
+                pumpQueue();
+                return;
+            }
             lastSubmitAt = Date.now();
             stats.submitted += 1;
             if (item.kind === "gift") stats.giftSubmitted += 1;
@@ -236,9 +241,11 @@ receive.on("message", msg => {
     }
 });
 
-receive.on("close", () => {
+receive.on("close", reason => {
     if (shuttingDown) return;
-    console.error("[接收端] 连接已关闭，停止欢迎/礼物感谢");
+    console.error(reason?.code
+        ? `[接收端] 启动失败 [${reason.code}] ${reason.message}`
+        : "[接收端] 连接已关闭，停止欢迎/礼物感谢");
     shutdown(1);
 });
 
@@ -261,9 +268,11 @@ sender.on("loginFail", () => {
     shutdown(1);
 });
 
-sender.on("close", () => {
+sender.on("close", reason => {
     if (shuttingDown) return;
-    console.error("[发送端] 连接已关闭，停止欢迎/礼物感谢");
+    console.error(reason?.code
+        ? `[发送端] 启动失败 [${reason.code}] ${reason.message}`
+        : "[发送端] 连接已关闭，停止欢迎/礼物感谢");
     shutdown(1);
 });
 

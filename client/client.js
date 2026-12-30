@@ -5,6 +5,7 @@ const to_arraybuffer = require('to-arraybuffer');
 const { Taf, TafMx, HUYA, List } = require('../util/lib');
 const log = require('../util/log4jsUtil');
 const { collectRows, isKnownPrice, mergeCatalog } = require('../lib/gift-catalog');
+const { loadRoomInfo, RoomInfoError } = require('../lib/room-info');
 const timeout = 300 * 1000;
 const ping_interval = 30 * 1000;
 const heartbeat_interval = 60 * 1000;
@@ -42,9 +43,6 @@ const AI_PRICE_GIFT_PRICES = {
 const AI_PRICE_GIFT_IDS = new Set(Object.keys(AI_PRICE_GIFT_PRICES));
 const AI_DYNAMIC_GIFT_ID_RE = /^300\d{5,}$/;
 
-const request = require('request-promise');
-const r = request.defaults({ json: true, gzip: true, timeout: 30 * 1000, headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 5.1.1; Nexus 6 Build/LYZ28E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/63.0.3239.84 Mobile Safari/537.36' } });
-
 class client extends events{
     constructor() {
         super();
@@ -60,6 +58,7 @@ class client extends events{
         this._gift_info = Object.create(null);
         this._gift_list_batch = null;
         this._gift_request_id = 0;
+        this._gift_event_seq = 0;
         this._pending_gift_msgs = [];
         this._pending_gift_timer = null;
         this._unknown_gift_log_at = new Map();
@@ -73,9 +72,18 @@ class client extends events{
     exit(){
         this.isRun = false;
         this.isLogin = false;
-        if(this._client){
-            this._client.close();
-        }
+        this._roomLookup?.abort();
+        // 先停掉所有业务定时器，避免 close 握手期间继续刷新目录或处理礼物。
+        clearInterval(this._ping_timer);
+        clearInterval(this._heartbeat_timer);
+        clearInterval(this._fresh_gift_list_timer);
+        clearTimeout(this._gift_list_batch?.timer);
+        this._gift_list_batch = null;
+        clearTimeout(this._pending_gift_timer);
+        this._pending_gift_timer = null;
+        this._pending_gift_msgs.length = 0;
+        const socket = this._client;
+        socket?.close?.();
     }
 
     loginSuccess(){
@@ -95,28 +103,47 @@ class client extends events{
     }
 
     async start(){
-        if (this._starting) return
-        this._starting = true
-        this._info = await this._get_chat_info()
-        if (!this._info){
-            log.info(this.getInfo()+"房间不存在");
-            this.emit('close');
-            return;
+        if (this._starting || this._client) return false;
+        this._starting = true;
+        this.isRun = true;
+        const lookup = new AbortController();
+        this._roomLookup = lookup;
+        try {
+            this._info = await this._get_chat_info(lookup.signal);
+            if (lookup.signal.aborted) return false;
+            this._main_user_id = new HUYA.UserId();
+            this._main_user_id.lUid = this._info.yyuid;
+            this._main_user_id.sHuYaUA = "webh5&1.0.0&websocket";
+            this.startTime = Date.now();
+            this._start_ws();
+            return true;
+        } catch (err) {
+            if (lookup.signal.aborted) return false;
+            this.isRun = false;
+            this.isLogin = false;
+            const reason = err instanceof RoomInfoError ? err : {
+                code: 'WS_INIT', message: '无法初始化 WebSocket 连接'
+            };
+            log.error(`${this.getInfo()}启动失败 [${reason.code}] ${reason.message}`);
+            this.emit('close', reason);
+            return false;
+        } finally {
+            this._roomLookup = null;
+            this._starting = false;
         }
-        this._main_user_id = new HUYA.UserId()
-        this._main_user_id.lUid = this._info.yyuid
-        this._main_user_id.sHuYaUA = "webh5&1.0.0&websocket"
-        this._start_ws()
     }
 
     _start_ws() {
         let self = this;
-        this._client = new ws('wss://cdnws.api.huya.com', {
+        this._client = new ws(this.url || 'wss://cdnws.api.huya.com', {
             perMessageDeflate: false,
             handshakeTimeout: timeout
         });
         this._client.on('open', () => {
             if (process.env.HUYA_DEBUG) console.log('[debug] ws open');
+            clearInterval(this._ping_timer);
+            clearInterval(this._heartbeat_timer);
+            clearInterval(this._fresh_gift_list_timer);
             if(this.clientName == "接收线程"){
                 this._get_gift_list();
                 this._get_chat_list();
@@ -260,7 +287,7 @@ class client extends events{
             this.emit('getSequence', msg);
         });
         this._emitter.on("consumeGift", msg => {
-            log.info(msg)
+            log.info("送礼响应状态:", msg.iPayRespCode);
         });
     }
 
@@ -276,7 +303,10 @@ class client extends events{
             }
         }
         const frameKey = String(frameId ?? '');
-        const id = /^[1-9]\d*$/.test(frameKey) ? 'ws:' + frameKey : md5(JSON.stringify(msg));
+        // 无服务端帧 ID 时无法判断是否重放，不用内容相同来推断是同一笔。
+        const id = /^[1-9]\d*$/.test(frameKey)
+            ? 'ws:' + frameKey
+            : 'local:' + (++this._gift_event_seq);
         // 连击进度：虎牙会在连击过程中推送“本组累计数量”（如 10→20→30），
         // 这类中间消息不能被当成多笔独立送礼反复感谢。
         // 帧 ID 用于事件去重；支付单用于区分累计流。
@@ -389,6 +419,11 @@ class client extends events{
     }
 
     _flush_pending_gift_msgs(now = Date.now()) {
+        if (!this.isRun) {
+            this._pending_gift_msgs.length = 0;
+            this._pending_gift_timer = null;
+            return;
+        }
         clearTimeout(this._pending_gift_timer);
         this._pending_gift_timer = null;
         // 若两个计时器在同一时刻到期，先提交目录快照，再尝试解出等待中的礼物。
@@ -469,93 +504,60 @@ class client extends events{
         }
     }
 
-    _get_chat_list() {
-        let t;
-        (t = new HUYA.WSRegisterGroupReq).vGroupId.value.push("live:" + this._info.yyuid),
-            t.vGroupId.value.push("chat:" + this._info.yyuid);
-        var e = new Taf.JceOutputStream;
-        t.writeTo(e);
-        if (process.env.HUYA_DEBUG) console.log('[debug] register groups=', t.vGroupId.value, 'bytes=', e.getBuffer().length);
-        var i = new HUYA.WebSocketCommand;
-        i.iCmdType = HUYA.EWebSocketCommandType.EWSCmdC2S_RegisterGroupReq,
-            i.vData = e.getBinBuffer(),
-            e = new Taf.JceOutputStream,
-            i.writeTo(e);
-        this._client.send(e.getBuffer())
-    }
-
-    _login(){
-        let t = new HUYA.WSVerifyCookieReq;
-        t.lUid = parseInt(this._get_cookie_value("yyuid")),
-            t.sUA = "webh5&2004231432&websocket",
-            t.sCookie = this._cookie_convert(),
-            t.sGuid = "";
-        let r = new Taf.JceOutputStream;
-        t.writeTo(r);
-        let n = new HUYA.WebSocketCommand;
-        n.iCmdType = HUYA.EWebSocketCommandType.EWSCmdC2S_VerifyCookieReq,
-            n.vData = r.getBinBuffer(),
-            r = new Taf.JceOutputStream,
-            n.writeTo(r);
-        this._client.send(r.getBuffer())
-    }
-
-    async _get_chat_info() {
+    _send_command(command) {
+        const socket = this._client;
+        if (!this.isRun || !socket || socket.readyState !== ws.OPEN) {
+            const err = new Error('WebSocket is not open');
+            err.code = 'WS_NOT_OPEN';
+            if (this.listenerCount('error') > 0) this.emit('error', err);
+            else log.error(this.getInfo() + '发送命令跳过 [WS_NOT_OPEN]');
+            return false;
+        }
         try {
-            let body = await r({
-                url: `https://m.huya.com/${this.room_id}`
-            });
-            let info = {};
-            // 2026-12 移动页改为 window.HNF_GLOBAL_INIT = {...}，优先从其中解析房间主播 UID。
-            const marker = 'window.HNF_GLOBAL_INIT = ';
-            const markerIdx = typeof body === 'string' ? body.indexOf(marker) : -1;
-            if (markerIdx >= 0) {
-                let start = body.indexOf('{', markerIdx + marker.length);
-                let depth = 0, inStr = false, esc = false, end = -1;
-                for (let i = start; i < body.length; i++) {
-                    const c = body[i];
-                    if (inStr) {
-                        if (esc) esc = false;
-                        else if (c === '\\') esc = true;
-                        else if (c === '"') inStr = false;
-                    } else {
-                        if (c === '"') inStr = true;
-                        else if (c === '{') depth++;
-                        else if (c === '}') { depth--; if (depth === 0) { end = i; break; } }
-                    }
-                }
-                if (end > start) {
-                    const init = JSON.parse(body.slice(start, end + 1));
-                    const profile = init && init.roomInfo && init.roomInfo.tProfileInfo;
-                    if (profile && Number(profile.lUid) > 0) {
-                        info.subsid = 0;
-                        info.topsid = 0;
-                        info.yyuid = Number(profile.lUid);
-                        info.sGuid = "";
-                        info.anthor_nick = profile.sNick || "";
-                        return info;
-                    }
-                }
-            }
-            let subsid_array = body.match(/var SUBSID = '(.*)';/);
-            let topsid_array = body.match(/var TOPSID = '(.*)';/);
-            let yyuid_array = body.match(/ayyuid: '(.*)',/);
-            let anthor_nick = body.match(/var ANTHOR_NICK = '(.*)';/)
-            if (!subsid_array || !topsid_array || !yyuid_array) {
-                return;
-            }
-            info.subsid = subsid_array[1] === '' ? 0 : parseInt(subsid_array[1]);
-            info.topsid = topsid_array[1] === '' ? 0 : parseInt(topsid_array[1]);
-            info.yyuid = parseInt(yyuid_array[1]);
-            info.sGuid = "";
-            info.anthor_nick = anthor_nick[1] === '' ? '' : anthor_nick[1];
-            return info
-        } catch (e) {
-            log.error(this.getInfo()+"获取房间基本信息异常", e);
+            const stream = new Taf.JceOutputStream();
+            command.writeTo(stream);
+            socket.send(stream.getBuffer());
+            return true;
+        } catch (err) {
+            if (this.listenerCount('error') > 0) this.emit('error', err);
+            else log.error(this.getInfo() + '发送命令失败', err?.message || err);
+            return false;
         }
     }
 
+    _get_chat_list() {
+        const request = new HUYA.WSRegisterGroupReq();
+        request.vGroupId.value.push("live:" + this._info.yyuid);
+        request.vGroupId.value.push("chat:" + this._info.yyuid);
+        const payload = new Taf.JceOutputStream();
+        request.writeTo(payload);
+        if (process.env.HUYA_DEBUG) console.log('[debug] register groups=', request.vGroupId.value, 'bytes=', payload.getBuffer().length);
+        const command = new HUYA.WebSocketCommand();
+        command.iCmdType = HUYA.EWebSocketCommandType.EWSCmdC2S_RegisterGroupReq;
+        command.vData = payload.getBinBuffer();
+        return this._send_command(command);
+    }
+
+    _login(){
+        const request = new HUYA.WSVerifyCookieReq();
+        request.lUid = parseInt(this._get_cookie_value("yyuid"));
+        request.sUA = "webh5&2004231432&websocket";
+        request.sCookie = this._cookie_convert();
+        request.sGuid = "";
+        const payload = new Taf.JceOutputStream();
+        request.writeTo(payload);
+        const command = new HUYA.WebSocketCommand();
+        command.iCmdType = HUYA.EWebSocketCommandType.EWSCmdC2S_VerifyCookieReq;
+        command.vData = payload.getBinBuffer();
+        return this._send_command(command);
+    }
+
+    _get_chat_info(signal) {
+        return loadRoomInfo(this.room_id, { signal });
+    }
+
     _on_mes(data) {
+        if (!this.isRun) return;
         try {
             data = to_arraybuffer(data);
             let stream = new Taf.JceInputStream(data);
@@ -573,13 +575,20 @@ class client extends events{
                             if (process.env.HUYA_DEBUG) console.log('[debug] 未登记的 wup 响应:', wup.sFuncName)
                             break
                         }
-                        // 心跳类返回体为空（vData 只有包头没有 body），newdata 里不会有 tRsp。
-                        if (!wup.newdata || wup.newdata.size === 0) {
+                        // Taf.Map 的 size 是方法，不是数值属性；兼容不同实现的 size 属性。
+                        const responseSize = typeof wup.newdata?.size === 'function'
+                            ? wup.newdata.size()
+                            : Number(wup.newdata?.size || 0);
+                        if (!wup.newdata || responseSize === 0) {
                             if (process.env.HUYA_DEBUG) console.log('[debug] 空 wup 响应:', wup.sFuncName)
                             break
                         }
+                        // 正常 WUP 响应统一把结构体放在 tRsp；没有该字段的 ACK/空响应不应当读结构体。
+                        if (!wup.newdata.get('tRsp')) {
+                            if (process.env.HUYA_DEBUG) console.log('[debug] wup 响应无 tRsp:', wup.sFuncName)
+                            break
+                        }
                         const isGiftList = wup.sFuncName === 'getPropsList';
-                        if (isGiftList && wup.getVersion() === 3 && !wup.newdata.get('tRsp')) break;
                         let map = new mapCls()
                         wup.readStruct('tRsp', map, mapCls)
                         if (isGiftList) {
@@ -587,9 +596,17 @@ class client extends events{
                         } else {
                             this._emitter.emit(wup.sFuncName, map)
                         }
-                    }catch (e) {
-                        log.error("返回方法处理异常", e)
-                    }
+                        } catch (e) {
+                            const method = wup?.sFuncName || 'unknown';
+                            const message = e?.message || String(e);
+                            const now = Date.now();
+                            const key = method + ':' + message;
+                            const lastWarn = this._itemParseWarnAt.get(key) || 0;
+                            if (now - lastWarn >= 60 * 1000) {
+                                this._itemParseWarnAt.set(key, now);
+                                log.error(`返回方法处理异常 method=${method}: ${message}`);
+                            }
+                        }
                     break
                 case HUYA.EWebSocketCommandType.EWSCmdS2C_MsgPushReq:
                     stream = new Taf.JceInputStream(command.vData.buffer);
@@ -636,6 +653,7 @@ class client extends events{
                         log.info(this.getInfo()+"登录成功");
                         this.emit("loginSuccess");
                         this._heartbeat();
+                        clearInterval(this._heartbeat_timer);
                         this._heartbeat_timer = setInterval(this._heartbeat.bind(this), heartbeat_interval)
                     }else{
                         log.info(this.getInfo()+"登录失败");
@@ -686,9 +704,20 @@ class client extends events{
             command.vData = wup.encode()
             let stream = new Taf.JceOutputStream()
             command.writeTo(stream)
-            this._client.send(stream.getBuffer())
+            const socket = this._client;
+            if (!socket || socket.readyState !== ws.OPEN) {
+                const err = new Error('WebSocket is not open');
+                err.code = 'WS_NOT_OPEN';
+                if (this.listenerCount('error') > 0) this.emit('error', err);
+                else log.error(this.getInfo() + '发送跳过 [WS_NOT_OPEN]');
+                return false;
+            }
+            socket.send(stream.getBuffer());
+            return true;
         } catch (err) {
-            this.emit('error', err)
+            if (this.listenerCount('error') > 0) this.emit('error', err);
+            else log.error(this.getInfo() + '发送失败', err && err.message ? err.message : err);
+            return false;
         }
     }
 
@@ -707,7 +736,9 @@ class client extends events{
         clearTimeout(this._pending_gift_timer)
         this._pending_gift_timer = null
         this._pending_gift_msgs.length = 0
-        this._client && this._client.terminate()
+        const socket = this._client;
+        this._client = null;
+        socket?.terminate();
     }
 
     getUserId(){
@@ -722,6 +753,14 @@ class client extends events{
     }
 
     sendMsg(content){
+        const socket = this._client;
+        if (!socket || socket.readyState !== ws.OPEN || !this._info) {
+            const err = new Error('WebSocket is not open');
+            err.code = 'WS_NOT_OPEN';
+            if (this.listenerCount('error') > 0) this.emit('error', err);
+            else log.error(this.getInfo() + '发送弹幕跳过 [WS_NOT_OPEN]');
+            return false;
+        }
         var n = new HUYA.SendMessageReq;
         if (n.tUserId = this.getUserId(),
             n.lTid = this._info.yyuid,
@@ -743,7 +782,8 @@ class client extends events{
         command.vData = wup.encode()
         let stream = new Taf.JceOutputStream()
         command.writeTo(stream)
-        this._client.send(stream.getBuffer())
+        socket.send(stream.getBuffer());
+        return true;
     }
 
     _get_cookie_value(name){
@@ -801,10 +841,8 @@ class client extends events{
             i.iFromType = 5,
             i.iBusinessType = 1;
         let r = [this._get_cookie_value("yyuid"), i.iSeqNum, i.iFromType, i.iBusinessType, "AzCXiouW6aLc4AsVGKAOOLlNLawNQsuV"].join("");
-        r = md5(r),
-            i.sSgin = r,
-            console.log(i);
-            this._send_wup("sequenceui", "getSequence", i)
+        i.sSgin = md5(r);
+        this._send_wup("sequenceui", "getSequence", i);
     }
 
     consumeGift(sPayId, iItemType, iItemCount) {
@@ -845,7 +883,6 @@ class client extends events{
         var I = "";
         f.sSign = md5(f.tId.lUid + f.lSid + f.lSubSid + f.iShowFreeitemInfo + f.iItemType + f.iItemCount + f.lPresenterUid + f.sPayId + f.iPayPloy + f.iFromType + f.iTemplateType + f.sPassport + f.iEventType + I),
         f.iUseType = 0;
-        log.info(f);
         this._send_wup("PropsUIServer", "consumeGift", f)
     }
 

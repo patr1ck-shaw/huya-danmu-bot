@@ -74,7 +74,9 @@ function probeCookie(config, timeoutMs, createSender = (...args) => new (require
             sender.once("loginSuccess", () => finish(EXIT.OK, "登录成功：发送端登录校验通过。"));
             // 客户端仅在解码出非零 VerifyCookieRsp.iValidate 后发出 loginFail。
             sender.once("loginFail", () => finish(EXIT.REJECTED, "虎牙服务端明确拒绝了 Cookie 登录校验。"));
-            sender.once("close", () => finish(EXIT.TEMPORARY, "连接在登录结果返回前关闭，无法确认 Cookie 是否有效。"));
+            sender.once("close", reason => finish(EXIT.TEMPORARY, reason?.code
+                ? `发送端启动失败 [${reason.code}] ${reason.message}，无法确认 Cookie 是否有效。`
+                : "连接在登录结果返回前关闭，无法确认 Cookie 是否有效。"));
             sender.on("error", () => finish(EXIT.TEMPORARY, "连接或协议处理失败，无法确认 Cookie 是否有效。"));
         } catch (_) {
             finish(EXIT.TEMPORARY, "发送端初始化失败，无法确认 Cookie 是否有效。");
