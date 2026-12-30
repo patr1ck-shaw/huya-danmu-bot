@@ -12,7 +12,7 @@ ENV NODE_ENV=production \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-# Cookie 通过环境变量传入，不进入镜像。
+# Cookie 通过环境变量传入，不进入镜像；本地测试不参与镜像运行。
 COPY --chown=node:node . .
 RUN mkdir -p /app/logs && chown -R node:node /app
 

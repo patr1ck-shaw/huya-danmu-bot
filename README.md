@@ -2,9 +2,9 @@
 
 虎牙直播间机器人，单镜像、单容器运行：
 
-- 贵族进场欢迎：默认 `nl >= 4`；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
-- 礼物感谢：同一用户、同一礼物在 5 秒静默窗口内合并，合计 `>= 66` 元时感谢。重复事件不计数；广播提供累计数量时按累计进度处理，未提供时按单次件数累加。超粉扭蛋、贵族水晶由礼物目录按 1 元/个识别。
-- 镜像发布：CI 生成并更新 `latest` 镜像，Docker Compose 默认拉取该镜像。
+- 贵族进场欢迎：默认 `nl >= 4`；同一 UID 默认 10 秒内只欢迎一次；昵称含 `WELCOME_BLACKLIST` 中的关键词时跳过（默认 `爵`、`贵族`、`九戒`、`退网`、`对味`）。
+- 礼物感谢：同一用户、同一礼物在 5 秒静默窗口内合并，合计 `>= 52` 元时感谢。重复事件不计数；广播提供累计数量时按累计进度处理，未提供时按单次件数累加。超粉扭蛋、贵族水晶由礼物目录按 1 元/个识别。
+- 镜像发布：CI 在构建镜像前执行生产依赖安全审计；本地 `test/` 不上传、不进入镜像。
 - 运行状态：容器通过 supervisor heartbeat 做本地 liveness 检查，不会在 healthcheck 中发起网络登录请求；应用文件日志保存在 `huya-bot-logs` named volume，应用输出时间使用 `Asia/Shanghai`。Docker `json-file` 日志自身的 `time` 字段仍是 UTC。
 
 ## 使用
@@ -24,12 +24,6 @@ docker compose pull
 docker compose up -d
 docker compose ps
 ```
-
-`docker-compose.yml` 使用 `ghcr.io/patr1ck-shaw/huya-danmu-bot:latest`，不需要额外配置镜像变量。`docker compose ps` 应显示 `healthy`；应用文件日志位于 named volume `huya-bot-logs`。容器时区从 `.env` 的 `TZ` 配置注入；Docker `json-file` 元数据时间仍是 UTC。
-
-### 清理 Actions 历史
-
-仓库的 **Actions → Clean up old workflow runs → Run workflow** 可清理运行记录。默认 `dry_run=true`，只列出将删除的记录；确认清单后将 `dry_run` 设为 `false` 再运行。默认目标保留最新 3 条已完成运行，并保留本次清理运行；可调整 `keep`。该工作流需要仓库 Actions 权限允许 `GITHUB_TOKEN` 删除 workflow runs。
 
 ### 2. 配置 `.env`
 
@@ -126,10 +120,10 @@ docker compose up -d --force-recreate
 | `COOKIE_CHECK_TIMEOUT_MS` | `30000` | 单次登录校验超时 |
 | `WELCOME_MIN_NOBLE_LEVEL` | `4` | 欢迎的最低贵族等级，4=公爵 |
 | `WELCOME_BLACKLIST` | `爵,贵族,九戒,退网,对味` | 欢迎黑名单关键词，逗号分隔；留空为不启用 |
-| `WELCOME_DEDUPE_WINDOW_MS` | `300000` | 同一用户进场欢迎去重，5 分钟 |
+| `WELCOME_DEDUPE_WINDOW_MS` | `10000` | 同一用户进场欢迎去重，10 秒 |
 | `WELCOME_MAX_QUEUE` | `20` | 发送队列上限 |
 | `GIFT_THANK_ENABLED` | `1` | 礼物感谢开关；设为 `0` 时仅欢迎进场，不感谢礼物 |
-| `GIFT_THANK_MIN_TOTAL` | `66` | 礼物感谢最低总价值（元） |
+| `GIFT_THANK_MIN_TOTAL` | `52` | 礼物感谢最低总价值（元） |
 | `GIFT_COMBO_WINDOW_MS` | `5000` | 同用户同礼物的静默合并窗口，默认 5 秒 |
 | `GIFT_THANK_COOLDOWN_MS` | `15000` | 感谢冷却，有支付单时区分支付单；设 `0` 关闭 |
 | `GIFT_DEDUPE_WINDOW_MS` | `5000` | 事件 ID 去重窗口，不短于连击合并窗口 |
@@ -142,6 +136,7 @@ docker compose up -d --force-recreate
 ```text
 .
 ├─ client/                          虎牙客户端
+├─ lib/                             进场与礼物判定、房间信息等逻辑
 ├─ util/                            协议与工具
 ├─ start.js                         容器入口：启动机器人和看门狗
 ├─ welcome-bot.js                   贵族欢迎 + 礼物感谢

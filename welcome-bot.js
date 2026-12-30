@@ -1,15 +1,15 @@
 // 贵族欢迎 + 高价值礼物感谢入口：进场只欢迎公爵及以上贵族（默认 nl >= 4），
-// 送礼按本次礼物总价值 >= 66 元感谢；同一用户同一礼物默认 15 秒内最多感谢一次；
+// 送礼按本次礼物总价值 >= 52 元感谢；同一用户同一礼物默认 15 秒内最多感谢一次；
 // 连击按同用户同礼物合并，静默 5 秒后按最终数量感谢一次；不按礼物类型排除。
 // 用法：node welcome-bot.js [房间号]
 // 可选环境变量：
 //   HUYA_COOKIES / HUYA_NICKNAME / HUYA_ROOM_ID
 //   WELCOME_MIN_NOBLE_LEVEL  欢迎的最低贵族等级，默认 4（公爵及以上）
-//   WELCOME_DEDUPE_WINDOW_MS  同一 UID 去重窗口，默认 300000（5 分钟）
+//   WELCOME_DEDUPE_WINDOW_MS  同一 UID 去重窗口，默认 10000（10 秒）
 //   WELCOME_MIN_SEND_INTERVAL_MS  两条弹幕最小间隔，默认 3000 毫秒
 //   WELCOME_MAX_QUEUE  等待队列上限，默认 20
 //   GIFT_THANK_ENABLED 礼物感谢开关，默认 1；设为 0 只欢迎进场、不感谢礼物
-//   GIFT_THANK_MIN_TOTAL  礼物感谢的最低总价值（元），默认 66；按 price_total 计算，包含等于
+//   GIFT_THANK_MIN_TOTAL  礼物感谢的最低总价值（元），默认 52；按 price_total 计算，包含等于
 //   GIFT_DEDUPE_WINDOW_MS  同一礼物事件去重窗口，默认 5000 毫秒
 //   GIFT_THANK_COOLDOWN_MS  同一用户同一礼物的感谢冷却，默认 15000 毫秒；只防连击刷屏，超过冷却的独立送礼会再感谢
 //   GIFT_COMBO_WINDOW_MS  同一用户同一礼物合并感谢的静默窗口，默认 5000 毫秒；连击结束后按最终数量感谢一次
@@ -32,12 +32,12 @@ function parseBlacklist(value) {
     return Array.from(new Set(String(value).split(/[,，\n]+/).map(word => word.trim()).filter(Boolean)));
 }
 
-const DEDUPE_WINDOW_MS = positiveInt(process.env.WELCOME_DEDUPE_WINDOW_MS, 5 * 60 * 1000);
+const DEDUPE_WINDOW_MS = positiveInt(process.env.WELCOME_DEDUPE_WINDOW_MS, 10 * 1000);
 const MIN_NOBLE_LEVEL = positiveInt(process.env.WELCOME_MIN_NOBLE_LEVEL, 4);
 const MIN_SEND_INTERVAL_MS = positiveInt(process.env.WELCOME_MIN_SEND_INTERVAL_MS, 3000);
 const MAX_QUEUE = positiveInt(process.env.WELCOME_MAX_QUEUE, 20);
 const GIFT_THANK_ENABLED = giftThankEnabled(process.env.GIFT_THANK_ENABLED); // 默认开启，设 0 关闭礼物感谢
-const GIFT_THANK_MIN_TOTAL = nonNegativeNumber(process.env.GIFT_THANK_MIN_TOTAL, 66);
+const GIFT_THANK_MIN_TOTAL = nonNegativeNumber(process.env.GIFT_THANK_MIN_TOTAL, 52);
 const GIFT_DEDUPE_WINDOW_MS = positiveInt(process.env.GIFT_DEDUPE_WINDOW_MS, 5000);
 // 冷却允许写 0 表示关闭：显式 0 不再被回退成默认值。
 const GIFT_THANK_COOLDOWN_MS = nonNegativeInt(process.env.GIFT_THANK_COOLDOWN_MS, 15000);

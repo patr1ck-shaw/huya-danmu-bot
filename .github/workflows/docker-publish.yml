@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -24,12 +24,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm test
       - run: npm audit --omit=dev --audit-level=high
 
   docker:
     if: github.event_name != 'pull_request'
-    needs: test
+    needs: audit
     permissions:
       contents: read
       packages: write
