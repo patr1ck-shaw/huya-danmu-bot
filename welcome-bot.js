@@ -1,24 +1,8 @@
 // 贵族欢迎 + 高价值礼物感谢入口：进场只欢迎公爵及以上贵族（默认 nl >= 4），
-// 送礼按本次礼物总价值 >= 52 元感谢；同一用户同一礼物默认 15 秒内最多感谢一次；
-// 连击按同用户同礼物合并，静默 5 秒后按最终数量感谢一次；不按礼物类型排除。
+// 守护开通、续费、升级直接入队，普通礼物静默 5 秒后按结算金额 >= 52 元感谢。有效连击按虎牙序列跟踪，
+// 首次感谢用“赠送”，同序列续送用“累计赠送”；无序列才使用支付单和冷却兜底。
 // 用法：node welcome-bot.js [房间号]
-// 可选环境变量：
-//   HUYA_COOKIES / HUYA_NICKNAME / HUYA_ROOM_ID
-//   WELCOME_MIN_NOBLE_LEVEL  欢迎的最低贵族等级，默认 4（公爵及以上）
-//   WELCOME_DEDUPE_WINDOW_MS  同一 UID 去重窗口，默认 10000（10 秒）
-//   WELCOME_MIN_SEND_INTERVAL_MS  两条弹幕最小间隔，默认 3000 毫秒
-//   WELCOME_MAX_QUEUE  等待队列上限，默认 20
-//   GIFT_THANK_ENABLED 礼物感谢开关，默认 1；设为 0 只欢迎进场、不感谢礼物
-//   GIFT_THANK_MIN_TOTAL  礼物感谢的最低总价值（元），默认 52；按 price_total 计算，包含等于
-//   GIFT_DEDUPE_WINDOW_MS  同一礼物事件去重窗口，默认 5000 毫秒
-//   GIFT_THANK_COOLDOWN_MS  同一用户同一礼物的感谢冷却，默认 15000 毫秒；只防连击刷屏，超过冷却的独立送礼会再感谢
-//   GIFT_COMBO_WINDOW_MS  同一用户同一礼物合并感谢的静默窗口，默认 5000 毫秒；连击结束后按最终数量感谢一次
-//   WELCOME_RUN_SECONDS  运行多少秒后自动退出；默认 0 表示一直运行
-//   WELCOME_SKIP_SELF  设为 1 时跳过机器人账号自己的进场；默认 0，方便用同一账号测试
-//   WELCOME_DEBUG_GIFTS  设为 1 时打印每条收到的礼物事件，方便排查为什么没触发感谢
-//   WELCOME_BLACKLIST  欢迎黑名单，逗号分隔；昵称包含任一关键词就跳过；默认：爵,贵族,九戒,退网,对味
-// 欢迎黑名单由 WELCOME_BLACKLIST 控制；nl_name 只用于显示，不参与过滤。
-// 判定与去重逻辑在 lib/gate.js（可单测），本文件只负责连线和发送。
+// 常用配置见 .env.example。只感谢普通礼物和守护变更，贵族仅用于进场欢迎。
 const { loadConfig } = require("./cookie-check");
 const receiveClient = require("./client/receiveClient");
 const sendClient = require("./client/sendClient");
@@ -45,7 +29,6 @@ const GIFT_COMBO_WINDOW_MS = positiveInt(process.env.GIFT_COMBO_WINDOW_MS, 5000)
 const LOGIN_TIMEOUT_MS = positiveInt(process.env.WELCOME_LOGIN_TIMEOUT_MS, 30000);
 const RUN_SECONDS = positiveInt(process.env.WELCOME_RUN_SECONDS, 0);
 const SKIP_SELF = process.env.WELCOME_SKIP_SELF === "1";
-const DEBUG_GIFTS = process.env.WELCOME_DEBUG_GIFTS === "1";
 const WELCOME_BLACKLIST = parseBlacklist(process.env.WELCOME_BLACKLIST);
 
 let config;
@@ -65,9 +48,9 @@ const SELF_YYUID = getCookieValue("yyuid");
 
 console.log("[欢迎机器人] 启动；房间:", ROOM_ID, "昵称:", config.nickname, "Cookie 条数:", config.cookies.length);
 console.log("[欢迎机器人] 仅欢迎贵族等级 >= ", MIN_NOBLE_LEVEL, "（默认 4 = 公爵及以上）");
-console.log("[欢迎机器人] 礼物感谢:", GIFT_THANK_ENABLED ? "开启" : "关闭", GIFT_THANK_ENABLED ? "阈值: price_total >= " + GIFT_THANK_MIN_TOTAL + " 元" : "关闭时仍正常欢迎进场");
+console.log("[欢迎机器人] 礼物感谢:", GIFT_THANK_ENABLED ? "开启" : "关闭", GIFT_THANK_ENABLED ? "普通礼物 >= " + GIFT_THANK_MIN_TOTAL + " 元，守护直接感谢" : "关闭时仍正常欢迎进场");
 console.log("[欢迎机器人] 进场去重窗口(ms):", DEDUPE_WINDOW_MS, "礼物事件去重窗口(ms):", GIFT_DEDUPE_WINDOW_MS,
-    "同用户同礼物感谢冷却(ms):", GIFT_THANK_COOLDOWN_MS, "连击合并窗口(ms):", GIFT_COMBO_WINDOW_MS,
+    "无序列礼物兜底冷却(ms):", GIFT_THANK_COOLDOWN_MS, "连击合并窗口(ms):", GIFT_COMBO_WINDOW_MS,
     "最小发送间隔(ms):", MIN_SEND_INTERVAL_MS, "队列上限:", MAX_QUEUE);
 
 const receive = new receiveClient("huya", ROOM_ID);
@@ -90,7 +73,6 @@ const gate = new WelcomeGate({
     blacklist: WELCOME_BLACKLIST,
     skipSelf: SKIP_SELF,
     selfUid: SELF_YYUID,
-    debug: DEBUG_GIFTS,
     isSenderReady: () => sender.isLogin === true,
     onQueue: () => pumpQueue(),
     onGiftSettled: handleGiftSettled
@@ -100,6 +82,7 @@ const stats = gate.stats;
 const queue = gate.queue;
 stats.welcomeSubmitted = 0;
 stats.giftSubmitted = 0;
+stats.guardSubmitted = 0;
 stats.submitted = 0;
 stats.sendErrors = 0;
 
@@ -140,7 +123,7 @@ function pumpQueue() {
         if (!sender.isLogin) return;
 
         const item = queue.shift();
-        const kindLabel = item.kind === "gift" ? "礼物感谢" : "欢迎";
+        const kindLabel = item.kind === "guard" ? "守护感谢" : item.kind === "gift" ? "礼物感谢" : "欢迎";
         try {
             if (!sender.sendMsg(item.text)) {
                 stats.sendErrors += 1;
@@ -151,10 +134,9 @@ function pumpQueue() {
             lastSubmitAt = Date.now();
             stats.submitted += 1;
             if (item.kind === "gift") stats.giftSubmitted += 1;
+            else if (item.kind === "guard") stats.guardSubmitted += 1;
             else stats.welcomeSubmitted += 1;
-            console.log("[欢迎机器人] 弹幕已写入发送连接，等待虎牙响应(" + stats.submitted + "):", item.text,
-                "| " + item.detail,
-                "| 是否显示以虎牙响应和直播间客户端为准");
+            console.log("[欢迎机器人] 弹幕已提交(" + stats.submitted + "):", item.text, "| " + item.detail);
         } catch (e) {
             stats.sendErrors += 1;
             console.error("[欢迎机器人] 提交" + kindLabel + "弹幕失败:", item.text, e && e.message ? e.message : e);
@@ -184,21 +166,9 @@ function handleGift(msg) {
     if (!GIFT_THANK_ENABLED) {
         stats.giftEvents += 1;
         stats.giftDisabledSkipped = (stats.giftDisabledSkipped || 0) + 1;
-        if (DEBUG_GIFTS) console.log("[礼物感谢] 开关关闭，跳过礼物感谢 uid=" + msg.uid + " gift=" + msg.gift_name);
         return;
     }
-    // 连击期间不逐条打印：虎牙长按连送一次能推送几百条事件，
-    // 每条都打会把日志刷爆。真正的信息量在 settleGiftCombo 的结算汇总里。
-    // WELCOME_DEBUG_GIFTS=1 时才保留逐条明细，用于排查“为什么没触发”。
-    const res = gate.handleGift(msg);
-    if (!res) return;
-    if (res.action === "combo") {
-        if (DEBUG_GIFTS) {
-            console.log("[欢迎机器人] 连击累积:", cleanText(msg.nn, 20),
-                "gift=" + cleanText(msg.gift_name, 20), "累计 ×" + res.count,
-                "金额=" + formatMoney(res.amount));
-        }
-    }
+    gate.handleGift(msg);
 }
 
 function handleGiftSettled(res) {
@@ -210,8 +180,6 @@ function handleGiftSettled(res) {
         logGiftSummary("去重跳过", res.summary);
     } else if (res.action === "cooldown") {
         logGiftSummary("冷却跳过", res.summary);
-    } else if (res.action === "belowThreshold") {
-        if (DEBUG_GIFTS) logGiftSummary("未达门槛", res.summary);
     } else if (res.action === "giftQueued") {
         logGiftSummary("入队", res.summary);
     }
@@ -236,6 +204,11 @@ receive.on("message", msg => {
     if (!msg) return;
     if (msg.type === "enter") {
         handleEnter(msg);
+    } else if (msg.type === "guardOpen" && GIFT_THANK_ENABLED) {
+        const result = gate.handleGuardOpen(msg);
+        if (result.action === "notLoggedIn" || result.action === "queueFull") {
+            console.log("[欢迎机器人] 守护" + msg.action + "未入队:", result.action);
+        }
     } else if (msg.type === "dgb") {
         handleGift(msg);
     }

@@ -21,16 +21,8 @@ const GIFT_LIST_RESPONSE_TIMEOUT_MS = 5000;
 const GIFT_LIST_RETRY_INTERVAL_MS = 60 * 1000;
 const MAX_PENDING_GIFT_MSGS = 200;
 
-// 虎牙礼物目录里这些“开通/续费守护”项的价格是 0.1 元占位，
-// 实际购买价按下面覆盖，避免高价值礼物因为目录价错误而不触发感谢。
-const GIFT_PRICE_OVERRIDES = {
-    "21111": 300,  // 初爱守护开通
-    "21113": 1314, // 开通超级守护
-    "21115": 9999, // 开通至尊守护
-    "21117": 300,  // 续费初爱守护
-    "21119": 1314, // 续费超级守护
-    "21121": 9999  // 续费至尊守护
-};
+// 守护开通、续费、升级只认 1020001，跳过目录占位礼物，避免重复感谢。
+const GUARD_GIFT_IDS = new Set([21111, 21113, 21115, 21117, 21119, 21121]);
 
 // AI 礼物由“基础价格档位”+“每日变化的作品 ID”两类 6501 事件组成。
 // 只固定四个基础档位用于查价；300xxxxx 是作品事件，不能单独计价。
@@ -66,7 +58,8 @@ class client extends events{
         this.startTime = Date.now();
         this._chat_list = new List();
         this.bar_list = new Array();
-        this._emitter = new events.EventEmitter()
+        this._emitter = new events.EventEmitter();
+        this._emitter.on('1020001', (msg, frameId) => this._handle_guard_notice(msg, frameId));
     }
 
     exit(){
@@ -281,21 +274,24 @@ class client extends events{
             }
             this.bar_list = msg.vVipBarItem.value;
         });
-        this._emitter.on("sendMessage", msg => {
-            const status = Number(msg && msg.iStatus);
-            const detail = msg && msg.sToast ? "提示=" + msg.sToast : "";
-            if (status === 0) {
-                log.info(this.getInfo() + "虎牙发送响应 status=0" + (detail ? " " + detail : ""));
-            } else {
-                log.error(this.getInfo() + "虎牙发送响应 status=" + status + (detail ? " " + detail : ""));
-            }
-        });
+        this._emitter.on("sendMessage", msg => this._handle_send_response(msg));
         this._emitter.on("getSequence", msg => {
             this.emit('getSequence', msg);
         });
         this._emitter.on("consumeGift", msg => {
             log.info("送礼响应状态:", msg.iPayRespCode);
         });
+    }
+
+    _handle_send_response(msg) {
+        const status = msg?.iStatus;
+        const ok = status === 0 || status === '0';
+        const toast = String(msg?.sToast ?? '').trim();
+        // 普通成功回执不刷屏；平台提示和异常状态仍需保留，便于排查未显示的弹幕。
+        if (ok && !toast && process.env.HUYA_DEBUG !== '1') return;
+        const message = this.getInfo() + '虎牙发送响应 status=' + (status ?? '未知') + (toast ? ' 提示=' + toast : '');
+        if (ok) log.info(message);
+        else log.error(message);
     }
 
     _build_gift_msg(msg, gift, frameId) {
@@ -339,6 +335,8 @@ class client extends events{
             price_total: msg.iItemCount * gift.price,
             pay_id: payId,
             combo_status: msg.iComboStatus,
+            combo_seq: msg.lComboSeqId == null ? '' : String(msg.lComboSeqId),
+            combo_times: msg.iItemGroup,
             group_total: groupTotal,
             group_uid: String(msg.lSenderUid) + "|" + String(msg.iItemType),
             group_key: groupKey
@@ -367,8 +365,8 @@ class client extends events{
             }
         }
 
-        // 普通礼物优先取目录名称，守护等已知价格覆盖目录占位价。
-        const price = GIFT_PRICE_OVERRIDES[gfid] ?? catalogGift?.price;
+        // 普通礼物优先取目录名称和价格。
+        const price = catalogGift?.price;
         if (!isKnownPrice(price)) return null;
         return {
             name: catalogGift?.name || messageName || ("礼物" + gfid),
@@ -377,7 +375,29 @@ class client extends events{
         };
     }
 
+    _handle_guard_notice(msg, frameId) {
+        // 只处理 ENT_NEW，不把进场或残缺通知当作消费。续费和升级均感谢，
+        // 对非首次开通按等级变化选用文案，不把未经验证的 iOpType 当作操作枚举。
+        if (this.clientName !== '接收线程' || msg.eNoticeType !== 0 ||
+            msg.iLastLevel < 0 || msg.iLevel <= 0 || msg.iLevel < msg.iLastLevel) return;
+        const action = msg.iLastLevel === 0 ? '开通' : msg.iLevel > msg.iLastLevel ? '升级' : '续费';
+        if (msg.iOpenDays <= 0 && action !== '升级') return;
+        if (!this._info?.yyuid || String(msg.lUid) !== String(this._info.yyuid)) return;
+        const uid = String(msg.lGuardianUid);
+        const nn = msg.sGuardianNick.trim();
+        if (!/^[1-9]\d*$/.test(uid) || uid === String(msg.lUid) || !nn) return;
+        const name = /^(初爱|超级|至尊)守护$/.test(msg.sGuardName) ? msg.sGuardName : '守护';
+        const count = Math.max(0, Math.floor(msg.iOpenDays / 30));
+        const eventId = Number(msg.lEndTime) > 0 ? 'end:' + msg.lEndTime :
+            (frameId && String(frameId) !== '0' ? 'frame:' + frameId : 'days:' + msg.iOpenDays);
+        this.emit('message', {
+            type: 'guardOpen', uid, nn, name, count, action,
+            id: [uid, name, action, msg.iLevel, eventId].join('|')
+        });
+    }
+
     _handle_gift_msg(msg, frameId) {
+        if (GUARD_GIFT_IDS.has(Number(msg.iItemType))) return;
         // 300xxxxx 是 AI 每日作品事件，不携带价格，不能单独生成感谢。
         // 价格和数量只从 30273/30281/30283/30285 基础档位事件读取，
         // 因而无论两类事件谁先到，都不会重复计费或触发两次感谢。

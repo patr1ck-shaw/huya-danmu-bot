@@ -3577,7 +3577,8 @@ HUYA.SendItemSubBroadcastPacket = function() {
     this.tEffectInfo = new HUYA.ItemEffectInfo;
     this.vExUid = new Taf.Vector(new Taf.INT64);
     this.iComboStatus = 0;
-    this.iPidColorType = 0
+    this.iPidColorType = 0;
+    this.lComboSeqId = 0
 }
 ;
 HUYA.SendItemSubBroadcastPacket.prototype._clone = function() {
@@ -3663,7 +3664,9 @@ HUYA.SendItemSubBroadcastPacket.prototype.readFrom = function(t) {
     this.tEffectInfo = t.readStruct(30, false, this.tEffectInfo);
     this.vExUid = t.readVector(31, false, this.vExUid);
     this.iComboStatus = t.readInt32(32, false, this.iComboStatus);
-    this.iPidColorType = t.readInt32(33, false, this.iPidColorType)
+    this.iPidColorType = t.readInt32(33, false, this.iPidColorType);
+    // 当前网页协议 tag 39：服务端连击序列；可选读取兼容旧包。
+    this.lComboSeqId = t.readInt64(39, false, this.lComboSeqId, true)
 }
 HUYA.UserIdentityInfo = function() {
     this.vDecorationPrefix = new Taf.Vector(new HUYA.DecorationInfo);
@@ -7041,7 +7044,22 @@ HUYA.ConsumeGiftReq.prototype.readFrom = function(t) {
         this.iMergeDeliver = t.readInt32(20, !1, this.iMergeDeliver)
 }
 var TafMx = TafMx || {};
+// 守护变更：缺失的通知类型或历史等级不能当作 0（新开通）。
+HUYA.GuardianPresenterInfoNotice = function () {};
+HUYA.GuardianPresenterInfoNotice.prototype.readFrom = function (t) {
+    this.lUid = t.readInt64(0, false, 0, true);
+    this.iLevel = t.readInt32(2, false, -1);
+    this.lGuardianUid = t.readInt64(3, false, 0, true);
+    this.sGuardianNick = t.readString(4, false, '');
+    this.eNoticeType = t.readInt32(5, false, -1);
+    this.iOpenDays = t.readInt32(6, false, 0);
+    this.iLastLevel = t.readInt32(7, false, -1);
+    this.lEndTime = t.readInt64(14, false, 0, true);
+    this.sGuardName = t.readString(16, false, '');
+};
+
 TafMx.UriMapping = {
+    1020001: HUYA.GuardianPresenterInfoNotice,
     1002: HUYA.NobleEnterNotice,
     1003: HUYA.NobleSpeakBrst,
     1005: HUYA.NobleEnterNotice,
