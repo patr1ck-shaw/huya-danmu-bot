@@ -8,6 +8,7 @@
     "check-cookie": "node cookie-check.js",
     "watchdog": "node cookie-watchdog.js",
     "notify-test": "node notify.js --test",
+    "summary-test": "node summary-now.js",
     "test": "node --test",
     "audit": "npm audit --omit=dev --audit-level=high"
   },
