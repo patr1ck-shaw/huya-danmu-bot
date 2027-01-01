@@ -7,6 +7,8 @@ const { loadConfig } = require("./cookie-check");
 const receiveClient = require("./client/receiveClient");
 const sendClient = require("./client/sendClient");
 const { WelcomeGate, cleanText, formatMoney, positiveInt, nonNegativeInt, nonNegativeNumber, giftThankEnabled } = require("./lib/gate");
+const { createDailySummary, isDailySummaryEnabled } = require("./lib/daily-summary");
+const { sendTelegram } = require("./notify");
 
 const ROOM_ID = process.argv[2] || process.env.HUYA_ROOM_ID || "19021165";
 
@@ -28,6 +30,7 @@ const GIFT_THANK_COOLDOWN_MS = nonNegativeInt(process.env.GIFT_THANK_COOLDOWN_MS
 const GIFT_COMBO_WINDOW_MS = positiveInt(process.env.GIFT_COMBO_WINDOW_MS, 5000);
 const LOGIN_TIMEOUT_MS = positiveInt(process.env.WELCOME_LOGIN_TIMEOUT_MS, 30000);
 const RUN_SECONDS = positiveInt(process.env.WELCOME_RUN_SECONDS, 0);
+const DAILY_SUMMARY_ENABLED = isDailySummaryEnabled(process.env.DAILY_SUMMARY_ENABLED);
 const SKIP_SELF = process.env.WELCOME_SKIP_SELF === "1";
 const WELCOME_BLACKLIST = parseBlacklist(process.env.WELCOME_BLACKLIST);
 
@@ -52,6 +55,8 @@ console.log("[欢迎机器人] 礼物感谢:", GIFT_THANK_ENABLED ? "开启" : "
 console.log("[欢迎机器人] 进场去重窗口(ms):", DEDUPE_WINDOW_MS, "礼物事件去重窗口(ms):", GIFT_DEDUPE_WINDOW_MS,
     "无序列礼物兜底冷却(ms):", GIFT_THANK_COOLDOWN_MS, "连击合并窗口(ms):", GIFT_COMBO_WINDOW_MS,
     "最小发送间隔(ms):", MIN_SEND_INTERVAL_MS, "队列上限:", MAX_QUEUE);
+
+console.log("[欢迎机器人] 每日 Telegram 总结:", DAILY_SUMMARY_ENABLED ? "开启（本地时区每日 00:05）" : "关闭");
 
 const receive = new receiveClient("huya", ROOM_ID);
 const sender = new sendClient("huya", ROOM_ID, config.nickname, config.cookies);
@@ -86,6 +91,13 @@ stats.guardSubmitted = 0;
 stats.submitted = 0;
 stats.sendErrors = 0;
 
+const dailySummary = DAILY_SUMMARY_ENABLED ? createDailySummary({
+    roomId: ROOM_ID,
+    notify: sendTelegram,
+    log: console
+}) : null;
+dailySummary?.start();
+
 function logStats() {
     console.log("[欢迎机器人] 统计:", JSON.stringify(stats), "队列剩余:", queue.length);
 }
@@ -106,6 +118,7 @@ function shutdown(exitCode) {
         runTimer = null;
     }
     gate.clearGiftCombos();
+    dailySummary?.stop();
     logStats();
     try { receive.exit(); } catch (_) {}
     try { sender.exit(); } catch (_) {}
@@ -133,9 +146,9 @@ function pumpQueue() {
             }
             lastSubmitAt = Date.now();
             stats.submitted += 1;
-            if (item.kind === "gift") stats.giftSubmitted += 1;
-            else if (item.kind === "guard") stats.guardSubmitted += 1;
-            else stats.welcomeSubmitted += 1;
+            if (item.kind === "gift") { stats.giftSubmitted += 1; dailySummary?.record("thanks"); }
+            else if (item.kind === "guard") { stats.guardSubmitted += 1; dailySummary?.record("thanks"); }
+            else { stats.welcomeSubmitted += 1; dailySummary?.record("welcome"); }
             console.log("[欢迎机器人] 弹幕已提交(" + stats.submitted + "):", item.text, "| " + item.detail);
         } catch (e) {
             stats.sendErrors += 1;
